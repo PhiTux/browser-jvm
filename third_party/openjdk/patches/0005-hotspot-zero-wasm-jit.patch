@@ -1,0 +1,239 @@
+Compile hot methods and loops to WebAssembly.
+
+The compiler is port/jit, which port/build.sh copies into the tree. Here are
+the places where the interpreter enters it, what it keeps in each method, and
+its flags. Also calls native functions that take words only without libffi,
+which goes through JavaScript.
+
+--- a/src/hotspot/cpu/zero/globals_zero.hpp
++++ b/src/hotspot/cpu/zero/globals_zero.hpp
+@@ -86,6 +86,21 @@
+   product(bool, UseFastAccessorMethods, true,                               \
+           "Use fast method entry code for accessor methods")                \
+                                                                             \
++  product(bool, UseWasmJIT, true,                                           \
++          "Compile hot methods and loops to WebAssembly")                   \
++                                                                            \
++  product(bool, PrintWasmJIT, false,                                        \
++          "Print what UseWasmJIT compiles")                                 \
++                                                                            \
++  product(int, WasmJITCallThreshold, 200,                                   \
++          "Calls after which UseWasmJIT compiles a method")                 \
++                                                                            \
++  product(int, WasmJITLoopThreshold, 1000,                                  \
++          "Backward branches after which UseWasmJIT compiles a loop")       \
++                                                                            \
++  product(int, WasmJITRecompileExits, 50,                                   \
++          "Compile again after code met so many unresolved references")     \
++                                                                            \
+   product(bool, DecodeErrorContext, false, DIAGNOSTIC,                      \
+           "Try to decode the architecture-specific context for better "     \
+           "diagnostics")
+--- a/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
++++ b/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
+@@ -49,6 +49,7 @@
+ 
+ #include "entry_zero.hpp"
+ #include "stack_zero.inline.hpp"
++#include "wasmJit.hpp"
+ 
+ void ZeroInterpreter::initialize_stub() {
+   if (_code != nullptr) return;
+@@ -107,6 +108,8 @@
+   InterpreterFrame *frame = InterpreterFrame::build(method, CHECK_0);
+   thread->push_zero_frame(frame);
+ 
++  if (UseWasmJIT && WasmJit::enter(method, frame, thread)) return 0;
++
+   // Execute those bytecodes!
+   main_loop(0, THREAD);
+ 
+@@ -313,6 +316,73 @@
+   }
+ }
+ 
++// Calls a native function without libffi, which goes through JavaScript in
++// this port and is slow. For the common case that all arguments are words.
++static bool call_directly(InterpreterRuntime::SignatureHandler* handler, address function,
++                          intptr_t* result, void** arguments) {
++  const int max_arguments = 10;
++  int count = handler->argument_count();
++  if (count > max_arguments) return false;
++  int a[max_arguments];
++  for (int i = 0; i < count; i++) {
++    ffi_type* type = handler->argument_type(i);
++    if (type->size != 4 || type == &ffi_type_float) return false;
++    a[i] = *(int*) arguments[i];
++  }
++
++#define CALL(type)                                                                                        \
++  switch (count) {                                                                                        \
++    case 1:  value = ((type (*)(int)) function)(a[0]); break;                                             \
++    case 2:  value = ((type (*)(int, int)) function)(a[0], a[1]); break;                                  \
++    case 3:  value = ((type (*)(int, int, int)) function)(a[0], a[1], a[2]); break;                       \
++    case 4:  value = ((type (*)(int, int, int, int)) function)(a[0], a[1], a[2], a[3]); break;            \
++    case 5:  value = ((type (*)(int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4]); break; \
++    case 6:  value = ((type (*)(int, int, int, int, int, int)) function)                                  \
++                       (a[0], a[1], a[2], a[3], a[4], a[5]); break;                                       \
++    case 7:  value = ((type (*)(int, int, int, int, int, int, int)) function)                             \
++                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;                                 \
++    case 8:  value = ((type (*)(int, int, int, int, int, int, int, int)) function)                        \
++                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;                           \
++    case 9:  value = ((type (*)(int, int, int, int, int, int, int, int, int)) function)                   \
++                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]); break;                     \
++    case 10: value = ((type (*)(int, int, int, int, int, int, int, int, int, int)) function)              \
++                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]); break;               \
++    default: return false;                                                                                \
++  }
++
++  ffi_type* type = handler->result_type();
++  if (type == &ffi_type_void) {
++    // WebAssembly checks the type, so a function without a result needs its own.
++    switch (count) {
++      case 1:  ((void (*)(int)) function)(a[0]); break;
++      case 2:  ((void (*)(int, int)) function)(a[0], a[1]); break;
++      case 3:  ((void (*)(int, int, int)) function)(a[0], a[1], a[2]); break;
++      case 4:  ((void (*)(int, int, int, int)) function)(a[0], a[1], a[2], a[3]); break;
++      case 5:  ((void (*)(int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4]); break;
++      case 6:  ((void (*)(int, int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4], a[5]); break;
++      default: return false;
++    }
++  } else if (type == &ffi_type_sint64) {
++    jlong value;
++    CALL(jlong);
++    memcpy(result, &value, sizeof(value));
++  } else if (type == &ffi_type_double) {
++    jdouble value;
++    CALL(jdouble);
++    memcpy(result, &value, sizeof(value));
++  } else if (type == &ffi_type_float) {
++    jfloat value;
++    CALL(jfloat);
++    memcpy(result, &value, sizeof(value));
++  } else {
++    int value;
++    CALL(int);
++    result[0] = value;
++  }
++#undef CALL
++  return true;
++}
++
+ int ZeroInterpreter::native_entry(Method* method, intptr_t UNUSED, TRAPS) {
+   // Make sure method is native and not abstract
+   assert(method->is_native() && !method->is_abstract(), "should be");
+@@ -430,7 +500,9 @@
+ 
+   // Make the call
+   alignas(BytesPerLong) intptr_t result[4 - LogBytesPerWord];
+-  ffi_call(handler->cif(), (void (*)()) function, result, arguments);
++  if (!call_directly(handler, function, result, arguments)) {
++    ffi_call(handler->cif(), (void (*)()) function, result, arguments);
++  }
+ 
+   // Change the thread state back to _thread_in_Java and ensure it
+   // is seen by the GC thread.
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
+@@ -63,6 +63,7 @@
+ #include "utilities/exceptions.hpp"
+ #include "utilities/globalDefinitions.hpp"
+ #include "utilities/macros.hpp"
++#include "wasmJit.hpp"
+ 
+ /*
+  * USELABELS - If using GCC, then use labels for the opcode dispatching
+@@ -307,6 +308,15 @@
+ #define DO_BACKEDGE_CHECKS(skip, branch_pc)                 \
+     if ((skip) <= 0) {                                      \
+       RETURN_SAFEPOINT;                                     \
++      if (!JVMTI_ENABLED && UseWasmJIT &&                   \
++          ++*METHOD->wasm_loops_addr() >= WasmJITLoopThreshold) { \
++        DECACHE_STATE();                                    \
++        int result = WasmJit::enter_loop(istate);           \
++        if (result >= 0) {                                  \
++          CACHE_STATE();                                    \
++          if (result == WasmJit::exception) goto handle_exception; \
++        }                                                   \
++      }                                                     \
+     }
+ 
+ /*
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
+@@ -79,6 +79,7 @@
+ friend class ZeroInterpreterGenerator;
+ friend class InterpreterMacroAssembler;
+ friend class frame;
++friend class WasmCompiler;
+ 
+ public:
+     enum messages {
+--- a/src/hotspot/share/oops/method.cpp
++++ b/src/hotspot/share/oops/method.cpp
+@@ -83,6 +83,9 @@
+ #include "utilities/quickSort.hpp"
+ #include "utilities/vmError.hpp"
+ #include "utilities/xmlstream.hpp"
++#ifdef __EMSCRIPTEN__
++#include "wasmJit.hpp"
++#endif
+ 
+ // Implementation of Method
+ 
+@@ -112,6 +115,11 @@
+   clear_method_data();
+   clear_method_counters();
+   set_vtable_index(Method::garbage_vtable_index);
++#ifdef __EMSCRIPTEN__
++  _wasm_entries = nullptr;
++  _wasm_calls = 0;
++  _wasm_loops = 0;
++#endif
+ 
+   // Fix and bury in Method*
+   set_interpreter_entry(nullptr); // sets i2i entry and from_int
+@@ -131,6 +139,9 @@
+ // Release Method*.  The nmethod will be gone when we get here because
+ // we've walked the code cache.
+ void Method::deallocate_contents(ClassLoaderData* loader_data) {
++#ifdef __EMSCRIPTEN__
++  WasmJit::release(this);
++#endif
+   MetadataFactory::free_metadata(loader_data, constMethod());
+   set_constMethod(nullptr);
+   MetadataFactory::free_metadata(loader_data, method_data());
+@@ -143,6 +154,9 @@
+ }
+ 
+ void Method::release_C_heap_structures() {
++#ifdef __EMSCRIPTEN__
++  WasmJit::release(this);
++#endif
+   if (method_data()) {
+     method_data()->release_C_heap_structures();
+ 
+--- a/src/hotspot/share/oops/method.hpp
++++ b/src/hotspot/share/oops/method.hpp
+@@ -101,6 +101,21 @@
+   nmethod* volatile _code;                   // Points to the corresponding piece of native code
+   volatile address  _from_interpreted_entry; // Cache of _code ? _adapter->i2c_entry() : _i2i_entry
+ 
++#ifdef __EMSCRIPTEN__
++  // What UseWasmJIT compiled, and what it counted until then.
++  struct WasmEntry* volatile _wasm_entries;
++  int _wasm_calls;
++  int _wasm_loops;
++
++ public:
++  struct WasmEntry* wasm_entries() const                 { return _wasm_entries; }
++  void set_wasm_entries(struct WasmEntry* entries)       { _wasm_entries = entries; }
++  struct WasmEntry* volatile* wasm_entries_addr()        { return &_wasm_entries; }
++  int* wasm_calls_addr()                                 { return &_wasm_calls; }
++  int* wasm_loops_addr()                                 { return &_wasm_loops; }
++ private:
++#endif
++
+   // Constructor
+   Method(ConstMethod* xconst, AccessFlags access_flags, Symbol* name);
+  public:

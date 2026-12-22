@@ -46,6 +46,7 @@ http_archive(
         "//third_party/openjdk:patches/0002-hotspot-zero-wasm32.patch",
         "//third_party/openjdk:patches/0003-java-base-wasm32-architecture.patch",
         "//third_party/openjdk:patches/0004-java-desktop-emscripten.patch",
+        "//third_party/openjdk:patches/0005-hotspot-zero-wasm-jit.patch",
     ],
     sha256 = "53eae070fbefbb649cce038eadb79f9a8e88750e3ba99cf2441413c44d33f67a",
     strip_prefix = "jdk27u-" + OPENJDK_COMMIT,
