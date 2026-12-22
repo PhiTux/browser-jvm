@@ -76,7 +76,7 @@ final class Compiler {
         return out;
     }
 
-    private static final class Source extends SimpleJavaFileObject {
+    static final class Source extends SimpleJavaFileObject {
         final String path;
         private final String text;
 

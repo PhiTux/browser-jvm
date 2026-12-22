@@ -61,6 +61,7 @@ js_test(
         "$(rootpath //session:session_jar)",
     ],
     data = [
+        "complete_cases.js",
         "native_runtime.js",
         "//:site",
         "//session:session_jar",

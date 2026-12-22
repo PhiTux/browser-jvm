@@ -59,7 +59,10 @@ public final class Main {
     /** Every thread the project starts is in here, as is the one that runs it. */
     private final ThreadGroup projectThreads = new ThreadGroup("project");
     private final LinkedBlockingQueue<Runnable> jobs = new LinkedBlockingQueue<>();
-    private final Thread runner = new Thread(projectThreads, this::runJobs, "main");
+    private final Thread runner = new Thread(projectThreads, () -> runAll(jobs), "main");
+    private final LinkedBlockingQueue<Runnable> questions = new LinkedBlockingQueue<>();
+    private final Thread answerer = new Thread(() -> runAll(questions), "completer");
+    private Completer completer; // only used by the answerer
     private volatile boolean busy, stopping;
     private volatile ProjectLoader loader;
 
@@ -91,6 +94,8 @@ public final class Main {
         load(Map.of());
         runner.setDaemon(true);
         runner.start();
+        answerer.setDaemon(true);
+        answerer.start();
         send(Map.of("event", "ready"));
         while (true) {
             byte[] frame;
@@ -165,6 +170,22 @@ public final class Main {
                 });
             }
             case "release" -> reply(id, values.release(((Long) q.get("object")).intValue()));
+            // On a thread of its own: it may take a while, and the project may be running.
+            case "complete", "parameters" -> questions.add(() -> {
+                try {
+                    if (completer == null) completer = new Completer(libraries);
+                    Map<String, String> sources = strings(q.get("sources"));
+                    String file = (String) q.get("file");
+                    int offset = ((Long) q.get("offset")).intValue();
+                    if (!sources.containsKey(file) || offset < 0 || offset > sources.get(file).length()) {
+                        throw Failure.badArgument("no such place in the sources");
+                    }
+                    reply(id, q.get("op").equals("complete") ? completer.complete(sources, file, offset)
+                        : completer.parameters(sources, file, offset));
+                } catch (Throwable t) {
+                    fail(id, t);
+                }
+            });
             case "input" -> {
                 input.push(Base64.getDecoder().decode((String) q.get("data")));
                 reply(id, null);
@@ -358,7 +379,7 @@ public final class Main {
         });
     }
 
-    private void runJobs() {
+    private static void runAll(LinkedBlockingQueue<Runnable> jobs) {
         while (true) {
             try {
                 jobs.take().run();
