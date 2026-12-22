@@ -39,7 +39,7 @@ export JVM_PORT_DIR="$PORT"
 # fresh instance per run, with an in-memory filesystem the host fills in.
 # main() runs on a pthread so the JS thread stays free to start workers.
 # NODEFS is linked for port/run-node.js, which mounts host directories.
-export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS:--O2 -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sEXPORT_NAME=createJava -sENVIRONMENT=web,worker,node -sFORCE_FILESYSTEM=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sPTHREAD_POOL_SIZE=8 -sEXPORTED_RUNTIME_METHODS=FS,ENV,NODEFS,wasmMemory,stringToNewUTF8 -lnodefs.js}"
+export JVM_PORT_LDFLAGS="${JVM_PORT_LDFLAGS:--O2 -sPROXY_TO_PTHREAD -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sEXPORT_NAME=createJava -sENVIRONMENT=web,worker,node -sFORCE_FILESYSTEM=1 -sALLOW_MEMORY_GROWTH=1 -sALLOW_TABLE_GROWTH=1 -sINITIAL_MEMORY=256MB -sMAXIMUM_MEMORY=4GB -sSTACK_SIZE=8MB -sDEFAULT_PTHREAD_STACK_SIZE=2MB -sPTHREAD_POOL_SIZE=8 -sEXPORTED_RUNTIME_METHODS=FS,ENV,NODEFS,wasmMemory,stringToNewUTF8 -lnodefs.js}"
 
 # Shared by the host and wasm builds so their release strings match, and
 # reproducible: no user or checkout name, no wall-clock date.
@@ -67,6 +67,7 @@ do_host() {
 do_configure() {
   : "${FONTS:?}"
   "$EMSDK_PYTHON" "$PORT/awt/install.py" "$JDKSRC" "$FONTS"
+  cp "$PORT"/jit/* "$JDKSRC/src/hotspot/cpu/zero/"
   mkdir -p "$BUILDDIR"
   cd "$BUILDDIR"
   bash "$JDKSRC/configure" "${COMMON_FLAGS[@]}" \

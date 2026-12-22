@@ -27,8 +27,8 @@ function session(host, factory, post, receive) {
   const { WORK, parseBundle, readTree, runJava } = host;
   const DIR = "/session";
 
-  // Zero has no JIT, so there is little to tune: one GC thread, and no perf
-  // data file. The opened packages let inspect see into collections and the
+  // The JIT needs the serial GC, which also has just one thread. No perf data
+  // file. The opened packages let inspect see into collections and the
   // like; they are open to the session's own module, not to the project.
   const ARGS = [
     "-XX:+UseSerialGC", "-XX:-UsePerfData",
@@ -51,11 +51,11 @@ function session(host, factory, post, receive) {
     else if (m.type.startsWith("awt-")) toWindows(m);
   });
 
-  function start({ wasm, bundle, jar, libraries, files, screen }) {
+  function start({ wasm, bundle, jar, jvmOptions, libraries, files, screen }) {
     runJava({
       factory,
       jdk: parseBundle(bundle),
-      args: ARGS,
+      args: [...jvmOptions, ...ARGS],
       workspace: files,
       stdin: (i) => { input = i; },
       stdout: (data) => post({ type: "out", fd: 1, data }, [data.buffer]),

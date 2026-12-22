@@ -38,7 +38,7 @@ The keyboard is read through a text field out of sight, so that dead keys, input
 
 ## Limits
 
-- Everything is interpreted, so a window takes a while to open the first time, and animations over a large area are slow.
+- Code is interpreted until it is hot, so a window takes a while to open the first time, and animations over a large area are slow.
 - The fonts are DejaVu Sans, DejaVu Sans Mono and DejaVu Serif. A program that asks for another font gets one of these. They have no Chinese, Japanese or Korean characters.
 - Windows are drawn at one pixel per CSS pixel, so they look soft on high-density displays.
 - `FileDialog` and `JFileChooser` show the JVM's own files, not those of the computer.

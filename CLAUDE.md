@@ -29,7 +29,7 @@ Zwei getrennte Produkte:
 - OpenJDK 27, HotSpot Zero (reiner Interpreter), wasm32, Emscripten, Bazel.
 - `javac`, `java`, `jshell` laufen laut Projekt im Browser und unter Node.
 - Jeder Befehl startet eine neue JVM (`web/jvm-host.js`, `web/runner.js`).
-- `java.desktop` fehlt im Laufzeit-Image, der Build ist `--enable-headless-only`.
+- `java.desktop` fehlte beim Fork im Laufzeit-Image (seit Etappe 3 enthalten).
 - Threads sind Web Worker. Die Seite braucht COOP/COEP-Header.
 - Speicher: 256 MB Start, höchstens 4 GB.
 
@@ -78,8 +78,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   gleichzeitig offen sein können und `JOptionPane` sowie `paintComponent` funktionieren.
 
 ### 4. JIT
-- JIT aus totis auf den Interpreter von JDK 27 portieren. Größtes Risiko:
-  Interpreter, Objektlayout und GC-Schnittstellen haben sich seit JDK 21 geändert.
+- Geplant war, den JIT aus totis auf JDK 27 zu portieren. Entschieden wurde ein eigener,
+  der auf den Frames des Interpreters arbeitet (Gründe unter „Stand“).
 - Zuschaltbar halten, der Interpreter bleibt Rückfallebene.
 - Vergleichstests JIT gegen Interpreter übernehmen.
 - **Fertig, wenn:** alle Vergleichstests bestehen und `javac` sowie Swing messbar
@@ -127,8 +127,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Schnittstelle: `web/session.js`, beschrieben in `docs/session.md`. JVM-Seite:
     `session/java`. Testseite: `/playground/session.html`.
   - Firefox und Safari wurden noch nicht ausgeführt.
-- [ ] Etappe 3: umgesetzt, wartet auf den Actions-Build und den Test durch den
-  Projektinhaber.
+- [x] Etappe 3: Der vollständige Build samt Tests lief in Actions in 26 Minuten durch, die
+  veröffentlichte Seite wurde vom Projektinhaber geprüft.
   - Aufbau und Grenzen: `docs/windows.md`. Zum Ausprobieren: Beispiel „Fenster (Swing)“
     auf `/playground/session.html`.
   - Grundlage ist OpenJDKs eigenes LWAWT (`port/awt/install.py`), nicht der Code aus totis.
@@ -140,6 +140,23 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `jdk.bundle.gz` 25,0 MB (vorher 18,1), `java.wasm` 7,5 MB (vorher 4,9).
   - Chromium im Container: erstes Fenster 0,7 s, zweites 0,07 s, `JOptionPane` 0,1 s.
     Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
-  - Noch nicht ausgeführt: der vollständige Bazel-Build mit diesen Änderungen, Firefox,
-    Safari, Touch-Bedienung.
-- [ ] Etappe 4
+  - Vom Projektinhaber in Firefox auf Android geprüft. Nicht bestätigt: Firefox auf dem
+    Desktop, Safari/iPad.
+- [ ] Etappe 4: Auf dem Branch fertig und mit einem hier gebauten Wasm-JDK geprüft. Es fehlen
+  der vollständige Build in Actions und die Prüfung durch den Projektinhaber.
+  - Kein Port aus totis, sondern ein eigener Übersetzer (`port/jit`, Patch 0005, beschrieben
+    in `docs/jit.md`). Gründe: Der von totis lässt alle Klassen unter `java/`, `jdk/` und
+    `sun/` aus, verliert Zeilennummern und bemerkt nicht, wenn Klassen entladen werden.
+  - Abschaltbar mit `-XX:-UseWasmJIT`, in der Session über `jvmOptions`.
+  - Dazu: Native Methoden werden direkt statt über JavaScript aufgerufen. Davon profitiert
+    auch der Interpreter.
+  - Vergleichstests bestanden: `tests/jit_test.js` und alle 53 Programme aus totis
+    (nicht ins Repo übernommen). `javac` erzeugt mit und ohne JIT dieselben Klassen.
+    Die Tests zu Fenstern, Session und Hello laufen mit JIT durch.
+  - Messwerte im Cloud-Container, Etappe 3 → jetzt. Chromium: `javac` für eine kleine Klasse
+    3,3–3,9 → 1,8–2,3 s, Swing-Beispiel übersetzen 6,2–7,1 → 2,4 s, `java` und JVM-Start
+    unverändert. Node, ohne → mit JIT: Swing-Fenster neu zeichnen 36 → 12 ms, erneut
+    übersetzen in einer Session 2,4 → 0,6 s, enge Schleife 1.800 → 60 ms.
+  - Download: `java.wasm` 7,6 MB (vorher 7,5), `jdk.bundle.gz` unverändert.
+  - Grenze: 12.000 übersetzte Methoden und Schleifen je JVM, danach nur noch interpretiert.
+  - Nicht ausgeführt: Firefox, Safari/iPad.

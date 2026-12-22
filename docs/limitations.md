@@ -6,7 +6,7 @@ title: Limitations
 
 ## Speed
 
-Zero is an interpreter with no JIT, so Java code runs far slower than on a desktop JVM. Start-up is fast: the JVM is up in about 0.1 s, and `java -version` finishes in under 0.3 s. `javac` takes about 2 to 2.5 s on a small file in Chrome, because the compiler is itself interpreted and every command starts a fresh JVM.
+Hot methods and loops are [compiled to WebAssembly](jit.md), all else is interpreted, so Java code still runs slower than on a desktop JVM. Each command starts a fresh JVM, which has to find out and compile what is hot again. In Chromium on a 4-core cloud machine, `java -version` takes 0.9 s and `javac` about 2 s for a small file. A [JVM that stays up](session.md) compiles again in under a second.
 
 ## Modules
 

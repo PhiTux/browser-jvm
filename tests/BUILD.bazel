@@ -18,6 +18,23 @@ js_test(
     entry_point = "smoke_test.js",
 )
 
+# The same program interpreted and compiled to WebAssembly.
+js_test(
+    name = "jit_test",
+    size = "large",
+    args = [
+        "$(rootpath //port:run_node)",
+        "$(rootpath //:site)",
+        "$(rootpath JitCheck.java)",
+    ],
+    data = [
+        "JitCheck.java",
+        "//:site",
+        "//port:run_node",
+    ],
+    entry_point = "jit_test.js",
+)
+
 # AWT and Swing windows, with the test in the place of the page.
 js_test(
     name = "windows_test",
