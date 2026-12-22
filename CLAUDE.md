@@ -1,0 +1,121 @@
+# Projektplan: Java-Runtime für eine BlueJ-artige IDE im Browser
+
+Fork von `uhvesta/browser-jvm` (Stand beim Fork: `f04b2d4`). Diese Datei hält Ziel,
+Entscheidungen und Etappen fest, damit jede neue Sitzung daran anknüpfen kann.
+Bei Fortschritt den Abschnitt „Stand“ aktualisieren.
+
+## Ziel
+
+Langfristig: BlueJ im Browser, mit Nutzerverwaltung und Klassen wie in Schoco.
+Java wird vollständig im Browser kompiliert und ausgeführt, auch mit GUI-Fenstern.
+
+Zwei getrennte Produkte:
+
+1. **Runtime (dieses Repo):** OpenJDK in WebAssembly mit einer JavaScript-Schnittstelle.
+   Kennt weder Nutzer noch Klassen noch das BlueJ-Dateiformat.
+2. **IDE (eigenes Repo, später):** auf Basis von `PhiTux/schoco` (Vue, FastAPI, Gitea).
+   Editor, Klassendiagramm, Objektleiste, Nutzer, Aufgaben, BlueJ-Import/-Export.
+
+## Feste Vorgaben
+
+- Alles Open Source und auf GitHub. CheerpJ scheidet deshalb aus.
+- BlueJ-Projekte müssen importierbar sein.
+- Die Entwicklung übernimmt die KI, der Projektinhaber testet und entscheidet.
+- Die Runtime bleibt unter GPLv2 mit Classpath Exception (wie OpenJDK).
+- Swing zuerst. JavaFX ist gewünscht, aber offen und nicht Teil der Etappen 1 bis 4.
+
+## Ausgangslage
+
+- OpenJDK 27, HotSpot Zero (reiner Interpreter), wasm32, Emscripten, Bazel.
+- `javac`, `java`, `jshell` laufen laut Projekt im Browser und unter Node.
+- Jeder Befehl startet eine neue JVM (`web/jvm-host.js`, `web/runner.js`).
+- `java.desktop` fehlt im Laufzeit-Image, der Build ist `--enable-headless-only`.
+- Threads sind Web Worker. Die Seite braucht COOP/COEP-Header.
+- Speicher: 256 MB Start, höchstens 4 GB.
+
+## Vorlage für GUI und JIT
+
+`totisai/totis-jdk21u-wasm` (geprüfter Stand: `167fe61`), OpenJDK 21, ebenfalls GPLv2.
+Nur gelesen, nicht gebaut. Messwerte dort sind Angaben des Projekts.
+
+| Thema | Ort im totis-Repo | Umfang |
+|---|---|---|
+| JIT | `src/hotspot/share/interpreter/wasm/` | knapp 3.900 Zeilen |
+| JIT-Einstieg | `bytecodeInterpreter.cpp`, `case method_entry`; `javaThread.{hpp,cpp}` | |
+| AWT-Klassen | `src/java.desktop/emscripten/classes/sun/awt/` | rund 700 Zeilen |
+| AWT nativ | `wasm-jvm/native/awt/` | rund 300 Zeilen |
+| Canvas | `wasm-jvm/framework/screen.js` | rund 300 Zeilen |
+| JIT-Tests | `wasm-jvm/jit/bench/*Diff.java` | |
+| Dauerhafte JVM | `wasm-jvm/framework/kernel/ReplServer.java` | |
+
+Nicht übernehmen: totis mischt `java.desktop`-Klassen aus einem macOS-JDK mit eigenen
+Patches. Hier soll `java.desktop` regulär aus dem OpenJDK-27-Quelltext gebaut werden.
+Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
+
+## Etappen
+
+### 1. Unveränderten Stand bauen
+- `scripts/bazel build //:pages` und `scripts/bazel test //tests/...`
+- Messen und unten eintragen: Downloadgröße, JVM-Start, `javac` für eine kleine Klasse,
+  Speicherbedarf, jeweils in Chrome und Firefox, möglichst auch Safari/iPad.
+- **Fertig, wenn:** „Hello World“ im Browser kompiliert und läuft.
+
+### 2. Dauerhafte JVM mit Objektzugriff
+- Eine JVM bleibt aktiv und nimmt Aufträge von JavaScript an.
+- Schnittstelle (Entwurf): `compile`, `listClasses`, `describeClass`, `construct`,
+  `invoke`, `inspect`, `release`, `reset`, `stop`.
+- Objekte liegen in der JVM, JavaScript bekommt nur IDs.
+- Neuer ClassLoader nach jedem Kompilieren. Alte Objekte werden dabei verworfen.
+- Endlosschleifen: Nutzercode läuft in eigenem Thread; hilft nichts anderes,
+  wird die JVM beendet und neu gestartet.
+- **Fertig, wenn:** Objekt erzeugen, Methode mit Parametern aufrufen, private Felder
+  anzeigen, Compilerfehler mit Zeilennummer erhalten und Endlosschleife abbrechen.
+
+### 3. Swing-Fenster
+- `java.desktop` samt nativen Bibliotheken bauen und ins Image aufnehmen.
+- AWT-Toolkit mit Fenster-Peers, Schriften, Canvas-Ausgabe, Maus und Tastatur.
+- **Fertig, wenn:** JFrame mit JButton und JTextField bedienbar ist, zwei Fenster
+  gleichzeitig offen sein können und `JOptionPane` sowie `paintComponent` funktionieren.
+
+### 4. JIT
+- JIT aus totis auf den Interpreter von JDK 27 portieren. Größtes Risiko:
+  Interpreter, Objektlayout und GC-Schnittstellen haben sich seit JDK 21 geändert.
+- Zuschaltbar halten, der Interpreter bleibt Rückfallebene.
+- Vergleichstests JIT gegen Interpreter übernehmen.
+- **Fertig, wenn:** alle Vergleichstests bestehen und `javac` sowie Swing messbar
+  schneller sind als in Etappe 3.
+
+## Anforderungen der IDE (gehören nicht in dieses Repo)
+
+- Import und Export von BlueJ-Projekten als ZIP. `package.bluej` enthält unter anderem
+  die Positionen im Klassendiagramm und muss beim Export erhalten bleiben.
+- JARs mit reinem Bytecode zulassen. Bei `.dll`, `.so`, `.dylib`, `.jnilib` warnen.
+- Bewertete JUnit-Tests auf dem Server ausführen, da Ergebnisse aus dem Browser
+  manipulierbar sind.
+- Zunächst ohne: Debugger mit Haltepunkten, Stride-Klassen.
+
+## Bekannte Grenzen
+
+- Keine direkten Netzwerkverbindungen (`Socket`, Datenbanktreiber wie MySQL).
+- Keine weiteren Prozesse, keine nativen Bibliotheken.
+- Dateisystem nur virtuell.
+
+## Offene Fragen
+
+- Welche Geräte und Browser nutzen die Schüler, sind iPads dabei?
+- Welche Bibliotheken werden im Unterricht benutzt?
+- Welche Java-Version sollen Schülerprogramme höchstens verwenden dürfen?
+
+## Arbeitsweise
+
+- Pro Etappe ein Branch, `main` bleibt lauffähig.
+- Schnelle Iteration am Port: `port/build.sh` direkt mit dauerhaftem Build-Verzeichnis
+  aufrufen, siehe `docs/building.md`.
+- Nur als erledigt melden, was tatsächlich ausgeführt wurde.
+
+## Stand
+
+- [ ] Etappe 1: noch nicht begonnen
+- [ ] Etappe 2
+- [ ] Etappe 3
+- [ ] Etappe 4
