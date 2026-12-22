@@ -31,15 +31,17 @@ which goes through JavaScript.
            "diagnostics")
 --- a/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
 +++ b/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
-@@ -49,6 +49,7 @@
+@@ -49,6 +49,9 @@
  
  #include "entry_zero.hpp"
  #include "stack_zero.inline.hpp"
 +#include "wasmJit.hpp"
++
++#include <type_traits>
  
  void ZeroInterpreter::initialize_stub() {
    if (_code != nullptr) return;
-@@ -107,6 +108,8 @@
+@@ -107,6 +110,8 @@
    InterpreterFrame *frame = InterpreterFrame::build(method, CHECK_0);
    thread->push_zero_frame(frame);
  
@@ -48,81 +50,53 @@ which goes through JavaScript.
    // Execute those bytecodes!
    main_loop(0, THREAD);
  
-@@ -313,6 +316,73 @@
+@@ -313,6 +318,45 @@
    }
  }
  
 +// Calls a native function without libffi, which goes through JavaScript in
-+// this port and is slow. For the common case that all arguments are words.
++// this port and is slow. WebAssembly checks the function's type, so there is
++// a call here for each combination of words and jlongs; libffi has the rest.
++template <typename R, typename... A>
++static bool call_directly(InterpreterRuntime::SignatureHandler* handler, address function,
++                          R* result, void** arguments, A... values) {
++  const int count = sizeof...(A);
++  if (count == handler->argument_count()) {
++    if constexpr (std::is_void<R>::value) {
++      ((void (*)(A...)) function)(values...);
++    } else {
++      *result = ((R (*)(A...)) function)(values...);
++    }
++    return true;
++  }
++  constexpr bool only_words = (std::is_same<A, int>::value && ...);
++  if constexpr (count < 7 || (only_words && count < 10)) {
++    ffi_type* type = handler->argument_type(count);
++    if (type->size == 4 && type != &ffi_type_float) {
++      return call_directly<R, A..., int>(handler, function, result, arguments, values..., *(int*) arguments[count]);
++    }
++    if constexpr (count > 0 && count < 7) {
++      if (type == &ffi_type_sint64) {
++        return call_directly<R, A..., jlong>(handler, function, result, arguments, values..., *(jlong*) arguments[count]);
++      }
++    }
++  }
++  return false;
++}
++
 +static bool call_directly(InterpreterRuntime::SignatureHandler* handler, address function,
 +                          intptr_t* result, void** arguments) {
-+  const int max_arguments = 10;
-+  int count = handler->argument_count();
-+  if (count > max_arguments) return false;
-+  int a[max_arguments];
-+  for (int i = 0; i < count; i++) {
-+    ffi_type* type = handler->argument_type(i);
-+    if (type->size != 4 || type == &ffi_type_float) return false;
-+    a[i] = *(int*) arguments[i];
-+  }
-+
-+#define CALL(type)                                                                                        \
-+  switch (count) {                                                                                        \
-+    case 1:  value = ((type (*)(int)) function)(a[0]); break;                                             \
-+    case 2:  value = ((type (*)(int, int)) function)(a[0], a[1]); break;                                  \
-+    case 3:  value = ((type (*)(int, int, int)) function)(a[0], a[1], a[2]); break;                       \
-+    case 4:  value = ((type (*)(int, int, int, int)) function)(a[0], a[1], a[2], a[3]); break;            \
-+    case 5:  value = ((type (*)(int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4]); break; \
-+    case 6:  value = ((type (*)(int, int, int, int, int, int)) function)                                  \
-+                       (a[0], a[1], a[2], a[3], a[4], a[5]); break;                                       \
-+    case 7:  value = ((type (*)(int, int, int, int, int, int, int)) function)                             \
-+                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;                                 \
-+    case 8:  value = ((type (*)(int, int, int, int, int, int, int, int)) function)                        \
-+                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7]); break;                           \
-+    case 9:  value = ((type (*)(int, int, int, int, int, int, int, int, int)) function)                   \
-+                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8]); break;                     \
-+    case 10: value = ((type (*)(int, int, int, int, int, int, int, int, int, int)) function)              \
-+                       (a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9]); break;               \
-+    default: return false;                                                                                \
-+  }
-+
 +  ffi_type* type = handler->result_type();
-+  if (type == &ffi_type_void) {
-+    // WebAssembly checks the type, so a function without a result needs its own.
-+    switch (count) {
-+      case 1:  ((void (*)(int)) function)(a[0]); break;
-+      case 2:  ((void (*)(int, int)) function)(a[0], a[1]); break;
-+      case 3:  ((void (*)(int, int, int)) function)(a[0], a[1], a[2]); break;
-+      case 4:  ((void (*)(int, int, int, int)) function)(a[0], a[1], a[2], a[3]); break;
-+      case 5:  ((void (*)(int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4]); break;
-+      case 6:  ((void (*)(int, int, int, int, int, int)) function)(a[0], a[1], a[2], a[3], a[4], a[5]); break;
-+      default: return false;
-+    }
-+  } else if (type == &ffi_type_sint64) {
-+    jlong value;
-+    CALL(jlong);
-+    memcpy(result, &value, sizeof(value));
-+  } else if (type == &ffi_type_double) {
-+    jdouble value;
-+    CALL(jdouble);
-+    memcpy(result, &value, sizeof(value));
-+  } else if (type == &ffi_type_float) {
-+    jfloat value;
-+    CALL(jfloat);
-+    memcpy(result, &value, sizeof(value));
-+  } else {
-+    int value;
-+    CALL(int);
-+    result[0] = value;
-+  }
-+#undef CALL
-+  return true;
++  if (type == &ffi_type_void) return call_directly<void>(handler, function, nullptr, arguments);
++  if (type == &ffi_type_sint64) return call_directly<jlong>(handler, function, (jlong*) result, arguments);
++  if (type == &ffi_type_float || type == &ffi_type_double) return false;
++  return call_directly<int>(handler, function, (int*) result, arguments);
 +}
 +
  int ZeroInterpreter::native_entry(Method* method, intptr_t UNUSED, TRAPS) {
    // Make sure method is native and not abstract
    assert(method->is_native() && !method->is_abstract(), "should be");
-@@ -430,7 +500,9 @@
+@@ -430,7 +474,9 @@
  
    // Make the call
    alignas(BytesPerLong) intptr_t result[4 - LogBytesPerWord];

@@ -12,6 +12,7 @@
 #include "memory/allStatic.hpp"
 #include "runtime/globals.hpp"
 
+class ConstantPoolCache;
 class InterpreterFrame;
 class JavaThread;
 class Method;
@@ -27,6 +28,14 @@ struct WasmEntry {
   int compiles;
   unsigned char* bytes;
   int length;
+
+  // What a frame of the method needs, so that a call finds it in one place.
+  int parameters;
+  int extra_locals;
+  int stack_words;
+  int result_slots;
+  unsigned char* code_base;
+  ConstantPoolCache* cache;
 };
 
 // Compiles hot methods and loops to WebAssembly.

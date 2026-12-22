@@ -66,14 +66,14 @@
       compile(), bundle(), get("session.jar").then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b)),
     ]);
     return {
-      launch({ libraries, files, screen, onMessage }) {
+      launch({ jvmOptions, libraries, files, screen, onMessage }) {
         const worker = new Worker(base + "session-worker.js" + query);
         worker.onmessage = ({ data }) => onMessage(data);
         worker.onerror = (e) => {
           e.preventDefault();
           onMessage({ type: "crash", message: e.message || "the worker failed" });
         };
-        worker.postMessage({ type: "start", wasm, bundle: jdk, jar, libraries, files, screen });
+        worker.postMessage({ type: "start", wasm, bundle: jdk, jar, jvmOptions, libraries, files, screen });
         return { post: (m) => worker.postMessage(m), terminate: () => worker.terminate() };
       },
     };
@@ -86,13 +86,13 @@
     const bundle = shared(require("zlib").gunzipSync(fs.readFileSync(path.join(site, "jdk.bundle.gz"))));
     const jarBytes = new Uint8Array(fs.readFileSync(jar || path.join(site, "session.jar")));
     return {
-      launch({ libraries, files, screen, onMessage }) {
+      launch({ jvmOptions, libraries, files, screen, onMessage }) {
         const worker = new Worker(path.join(__dirname, "session-worker.js"), {
           workerData: { launcher: path.resolve(site, "java.js") },
         });
         worker.on("message", onMessage);
         worker.on("error", (e) => onMessage({ type: "crash", message: String(e && e.message || e) }));
-        worker.postMessage({ type: "start", wasm, bundle, jar: jarBytes, libraries, files, screen });
+        worker.postMessage({ type: "start", wasm, bundle, jar: jarBytes, jvmOptions, libraries, files, screen });
         return { post: (m) => worker.postMessage(m), terminate: () => worker.terminate() };
       },
     };
@@ -146,8 +146,9 @@
       return session;
     }
 
-    constructor({ runtime, libraries, files, windows, onOutput, onRestart }) {
+    constructor({ runtime, jvmOptions, libraries, files, windows, onOutput, onRestart }) {
       this._runtime = runtime;
+      this._jvmOptions = jvmOptions || [];
       this._libraries = entries(libraries).map(([name, data]) => [name, toBytes(data)]);
       this._files = entries(files).map(([path, data]) => [path, toBytes(data)]);
       this._windows = windows || null;
@@ -323,6 +324,7 @@
       }).then(() => Object.keys(this._classFiles).length ? this._send(jvm, "load", { classFiles: this._classFiles }) : null);
       this._ready.catch(() => {});
       Object.assign(jvm, this._runtime.launch({
+        jvmOptions: this._jvmOptions,
         libraries: this._libraries,
         files: this._files,
         screen: this._windows && this._windows.screen,

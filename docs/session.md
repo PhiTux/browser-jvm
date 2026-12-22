@@ -13,6 +13,7 @@ const runtime = await loadRuntime();   // in Node: loadNodeRuntime("bazel-bin/si
 const session = await JavaSession.start({
   runtime,
   windows: new JavaWindows(),          // optional, in a page: shows AWT and Swing windows
+  jvmOptions: [],                      // optional, for the java command: ["-XX:-UseWasmJIT"]
   onOutput: (fd, bytes) => { /* what the project prints */ },
 });
 

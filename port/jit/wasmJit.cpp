@@ -108,6 +108,53 @@ static int jit_safepoint(interpreterState istate, int) {
   return thread->has_pending_exception();
 }
 
+struct FrameType : ZeroFrame {
+  enum { interpreter = INTERPRETER_FRAME };
+};
+
+// Builds the frame of a compiled method, as InterpreterFrame::build does,
+// runs it and takes the frame away.
+static void call_compiled(Method* method, WasmEntry* entry, ZeroStack* stack, JavaThread* thread) {
+  const int header_words = 2 + sizeof(BytecodeInterpreter) / wordSize;
+  stack->overflow_check(entry->extra_locals + header_words + entry->stack_words, thread);
+  if (thread->has_pending_exception()) return;
+  intptr_t* sp = stack->sp();
+  intptr_t* locals = sp + entry->parameters - 1;
+  for (int i = 0; i < entry->extra_locals; i++) *--sp = 0;
+  ZeroFrame* frame = (ZeroFrame*) --sp;
+  *--sp = FrameType::interpreter;
+  sp -= sizeof(BytecodeInterpreter) / wordSize;
+  interpreterState istate = (interpreterState) sp;
+  istate->set_locals(locals);
+  istate->set_method(method);
+  istate->set_mirror(method->method_holder()->java_mirror());
+  istate->set_self_link(istate);
+  istate->set_prev_link(nullptr);
+  istate->set_thread(thread);
+  istate->set_bcp(entry->code_base);
+  istate->set_constants(entry->cache);
+  istate->set_msg(BytecodeInterpreter::method_entry);
+  istate->set_oop_temp(nullptr);
+  istate->set_callee(nullptr);
+  istate->set_monitor_base((BasicObjectLock*) sp);
+  istate->set_stack_base(sp);
+  istate->set_stack(sp - 1);
+  sp -= entry->stack_words;
+  istate->set_stack_limit(sp - 1);
+  stack->set_sp(sp);
+  thread->push_zero_frame(frame);
+
+  int result = ((CompiledCode) entry->index)(istate, 0);
+  if (result == WasmJit::returned) {
+    thread->pop_zero_frame();
+    for (int i = entry->result_slots; i > 0; i--) locals[1 - i] = ((intptr_t*) istate)[-i];
+    return;
+  }
+  istate->set_msg(result == WasmJit::exception ? BytecodeInterpreter::method_resume
+                                               : BytecodeInterpreter::deopt_resume2);
+  ZeroInterpreter::main_loop(0, thread);
+}
+
 // The arguments are on the frame's expression stack; the result takes their
 // place. Like the frame manager's main loop.
 static int jit_call(interpreterState istate, Method* callee) {
@@ -115,6 +162,13 @@ static int jit_call(interpreterState istate, Method* callee) {
   ZeroStack* stack = thread->zero_stack();
   thread->reset_last_Java_frame();
   stack->set_sp(istate->stack() + 1);
+  WasmEntry* entry = callee->wasm_entries();
+  if (entry != nullptr && entry->bci == 0 && entry->index > 0 && entry->exits < WasmJITRecompileExits &&
+      !callee->is_synchronized()) {
+    call_compiled(callee, entry, stack, thread);
+    stack->set_sp(istate->stack_limit() + 1);
+    return thread->has_pending_exception();
+  }
   Interpreter::invoke_method(callee, callee->from_interpreted_entry(), thread);
   stack->set_sp(istate->stack_limit() + 1);
   return thread->has_pending_exception();
@@ -329,6 +383,7 @@ enum Op {
   op_f64_abs = 0x99, op_f64_neg = 0x9a, op_f64_sqrt = 0x9f,
   op_f64_add = 0xa0, op_f64_sub = 0xa1, op_f64_mul = 0xa2, op_f64_div = 0xa3,
   op_i32_wrap = 0xa7, op_i64_extend_s = 0xac, op_i64_extend_u = 0xad,
+  op_i32_from_f32 = 0xbc, op_i64_from_f64 = 0xbd, op_f32_from_bits = 0xbe, op_f64_from_bits = 0xbf,
   op_f32_from_i32 = 0xb2, op_f32_from_i64 = 0xb4, op_f32_demote = 0xb6,
   op_f64_from_i32 = 0xb7, op_f64_from_i64 = 0xb9, op_f64_promote = 0xbb,
   op_i32_extend8 = 0xc0, op_i32_extend16 = 0xc1, op_prefix = 0xfc, op_atomic = 0xfe
@@ -583,6 +638,8 @@ class WasmCompiler {
   void card_mark(int address_local, int offset);
   void invoke();
   bool inline_call(Method* callee, int parameters);
+  bool inline_unsafe(Method* callee);
+  void memory_access(int tos, bool is_volatile, bool is_put, int object, int offset, const Value& value);
   void after_call(int parameters, int tos);
   void allocate();
   void allocate_array();
@@ -1698,7 +1755,6 @@ void WasmCompiler::object_store() {
 void WasmCompiler::field(bool is_static, bool is_put) {
   ResolvedFieldEntry* entry = _cache->resolved_field_entry_at(cache_index(_bci));
   int tos = entry->tos_state();
-  int type = type_of(tos);
   int offset = entry->field_offset();
   bool is_volatile = entry->is_volatile();
   if (!is_static) null_check(is_put ? 1 : 0);
@@ -1714,6 +1770,12 @@ void WasmCompiler::field(bool is_static, bool is_put) {
   } else {
     object = in_local(pop());
   }
+  memory_access(tos, is_volatile, is_put, object, offset, value);
+}
+
+// Reads a value, or writes one, at an offset from a local.
+void WasmCompiler::memory_access(int tos, bool is_volatile, bool is_put, int object, int offset, const Value& value) {
+  int type = type_of(tos);
   static const byte_t loads[]  = { op_i32_load8_s, op_i32_load8_s, op_i32_load16_u, op_i32_load16_s, op_i32_load,
                                    op_i64_load, op_f32_load, op_f64_load, op_i32_load };
   static const byte_t stores[] = { op_i32_store8, op_i32_store8, op_i32_store16, op_i32_store16, op_i32_store,
@@ -1726,12 +1788,12 @@ void WasmCompiler::field(bool is_static, bool is_put) {
       access(loads[tos], offset, align);
     } else if (type == L || type == D) {
       atomic(0x11, offset, 3);
-      if (type == D) op(0xbf);
+      if (type == D) op(op_f64_from_bits);
     } else {
       atomic(align == 0 ? 0x12 : align == 1 ? 0x13 : 0x10, offset, align);
       if (align == 0) op(op_i32_extend8);
       if (tos == stos) op(op_i32_extend16);
-      if (type == F) op(0xbe);
+      if (type == F) op(op_f32_from_bits);
     }
     push(type);
     return;
@@ -1745,10 +1807,10 @@ void WasmCompiler::field(bool is_static, bool is_put) {
   if (!is_volatile) {
     access(stores[tos], offset, align);
   } else if (type == L || type == D) {
-    if (type == D) op(0xbd);
+    if (type == D) op(op_i64_from_f64);
     atomic(0x18, offset, 3);
   } else {
-    if (type == F) op(0xbc);
+    if (type == F) op(op_i32_from_f32);
     atomic(align == 0 ? 0x19 : align == 1 ? 0x1a : 0x17, offset, align);
   }
   if (type == A) card_mark(object, offset);
@@ -1762,14 +1824,103 @@ void WasmCompiler::after_call(int parameters, int tos) {
   if (tos != vtos) push_memory(type_of(tos));
 }
 
+// Unsafe's native methods that access memory. The address is that of an object
+// and an offset, or of no object and the whole address.
+bool WasmCompiler::inline_unsafe(Method* callee) {
+  int tos;
+  bool is_put = false, is_volatile = false, is_exchange = false;
+  switch (callee->intrinsic_id()) {
+    #define ACCESS(name, state)                                                                \
+      case vmIntrinsics::_get##name:         tos = state; break;                               \
+      case vmIntrinsics::_put##name:         tos = state; is_put = true; break;                \
+      case vmIntrinsics::_get##name##Volatile: tos = state; is_volatile = true; break;         \
+      case vmIntrinsics::_put##name##Volatile: tos = state; is_volatile = is_put = true; break;
+    ACCESS(Boolean, ztos)
+    ACCESS(Byte, btos)
+    ACCESS(Char, ctos)
+    ACCESS(Short, stos)
+    ACCESS(Int, itos)
+    ACCESS(Long, ltos)
+    ACCESS(Float, ftos)
+    ACCESS(Double, dtos)
+    ACCESS(Reference, atos)
+    #undef ACCESS
+    case vmIntrinsics::_compareAndSetInt:       tos = itos; is_exchange = true; break;
+    case vmIntrinsics::_compareAndSetLong:      tos = ltos; is_exchange = true; break;
+    case vmIntrinsics::_compareAndSetReference: tos = atos; is_exchange = true; break;
+    case vmIntrinsics::_loadFence:
+    case vmIntrinsics::_storeFence:
+    case vmIntrinsics::_fullFence:
+      pop();
+      op(op_atomic);
+      op(0x03);
+      op(0);
+      return true;
+    default:
+      return false;
+  }
+  // This would have to make the byte 0 or 1.
+  if (tos == ztos && !is_put) return false;
+  int type = type_of(tos);
+  Value value = {}, expected = {};
+  if (is_put || is_exchange) value = pop();
+  if (is_exchange) expected = pop();
+  Value offset = pop();
+  Value object = pop();
+  pop();
+  int address = temp(I);
+  use(object);
+  use(offset);
+  op(op_i32_wrap);
+  op(op_i32_add);
+  set(address);
+  if (!is_exchange) {
+    memory_access(tos, is_volatile, is_put, address, 0, value);
+    return true;
+  }
+  int succeeded = temp(I), before = temp(type), old = temp(type);
+  use(expected);
+  set(before);
+  get(address);
+  get(before);
+  use(value);
+  atomic(type == L ? 0x49 : 0x48, 0, type == L ? 3 : 2);
+  tee(old);
+  get(before);
+  op(type == L ? op_i64_eq : op_i32_eq);
+  set(succeeded);
+  if (type == A) card_mark(address, 0);
+  get(succeeded);
+  push(I);
+  return true;
+}
+
 // What is not worth a call. Null checks are done.
 bool WasmCompiler::inline_call(Method* callee, int parameters) {
   switch (callee->intrinsic_id()) {
     case vmIntrinsics::_dsqrt:
     case vmIntrinsics::_dsqrt_strict: unary(D, op_f64_sqrt, D); return true;
     case vmIntrinsics::_dabs:         unary(D, op_f64_abs, D); return true;
+    case vmIntrinsics::_floatToRawIntBits:   unary(F, op_i32_from_f32, I); return true;
+    case vmIntrinsics::_intBitsToFloat:      unary(I, op_f32_from_bits, F); return true;
+    case vmIntrinsics::_doubleToRawLongBits: unary(D, op_i64_from_f64, L); return true;
+    case vmIntrinsics::_longBitsToDouble:    unary(L, op_f64_from_bits, D); return true;
+    case vmIntrinsics::_getClass:
+      pop_use();
+      access(op_i32_load, oopDesc::klass_offset_in_bytes());
+      access(op_i32_load, in_bytes(Klass::java_mirror_offset()));
+      access(op_i32_load, 0);
+      push(A, true);
+      return true;
+    case vmIntrinsics::_currentThread:
+      get(_thread);
+      access(op_i32_load, in_bytes(JavaThread::vthread_offset()));
+      access(op_i32_load, 0);
+      push(A, true);
+      return true;
     default: break;
   }
+  if (callee->is_native() && inline_unsafe(callee)) return true;
   if (callee->is_native() || callee->is_abstract() || callee->is_synchronized()) return false;
   address code = callee->code_base();
   if (callee->is_object_initializer() && callee->method_holder()->super() == nullptr) {
@@ -2518,6 +2669,12 @@ static void compile(Method* method, int bci) {
     if (entry == nullptr) return;
     memset(entry, 0, sizeof(WasmEntry));
     entry->bci = bci;
+    entry->parameters = method->size_of_parameters();
+    entry->extra_locals = method->max_locals() - method->size_of_parameters();
+    entry->stack_words = method->max_stack();
+    entry->result_slots = type2size[method->result_type()];
+    entry->code_base = method->code_base();
+    entry->cache = method->constants()->cache();
     // The method's own entry comes first, for enter().
     WasmEntry* first = method->wasm_entries();
     if (bci != 0 && first != nullptr && first->bci == 0) {
@@ -2530,7 +2687,9 @@ static void compile(Method* method, int bci) {
   } else if (entry->index != 0 && entry->exits < WasmJITRecompileExits) {
     return;  // another thread was here
   }
-  if (entry_count == max_entries || !UseSerialGC || JvmtiExport::can_post_interpreter_events()) {
+  if (entry_count == max_entries || !UseSerialGC || JvmtiExport::can_post_interpreter_events() ||
+      JvmtiExport::can_hotswap_or_post_breakpoint()) {
+    // The code calls methods by address, so it would miss their redefinition.
     entry->index = entry->index > 0 ? entry->index : -1;
     entry->exits = min_jint;
     return;

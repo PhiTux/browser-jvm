@@ -1,4 +1,8 @@
+import java.lang.invoke.*;
+import java.nio.ByteOrder;
 import java.util.*;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.*;
 import java.util.function.*;
 
 /**
@@ -52,7 +56,11 @@ public class JitCheck {
         for (int a : INTS) for (int b : INTS) mix(ints(a, b));
         for (long a : LONGS) for (long b : LONGS) mix(longs(a, b, (int) b));
         for (double a : DOUBLES) for (double b : DOUBLES) { mix(doubles(a, b)); mix(floats((float) a, (float) b)); }
-        for (int i : INTS) for (long l : LONGS) mix(conversions(i, l));
+        for (int i : INTS) for (long l : LONGS) { mix(conversions(i, l)); mix(bits(i, l & 0x7fefffffffffffffL, i, l)); }
+    }
+
+    static long bits(int i, long l, float f, double d) {
+        return Float.floatToRawIntBits(f) + Float.floatToRawIntBits(Float.intBitsToFloat(i)) * 3L + Double.doubleToRawLongBits(d) + Double.doubleToRawLongBits(Double.longBitsToDouble(l)) * 7;
     }
 
     // ---- control flow ----
@@ -265,6 +273,28 @@ public class JitCheck {
         for (Object o : old) if (o instanceof Node x) mix(x.sum());
     }
 
+    // ---- atomics ----
+    static final class Cell { volatile int i; volatile long l; volatile Object o; short s; byte b; char c; double d; float f; }
+    static final VarHandle CELL_I, CELL_L, CELL_O, LONGS_IN_BYTES = MethodHandles.byteArrayViewVarHandle(long[].class, ByteOrder.BIG_ENDIAN);
+    static {
+        try {
+            MethodHandles.Lookup l = MethodHandles.lookup();
+            CELL_I = l.findVarHandle(Cell.class, "i", int.class); CELL_L = l.findVarHandle(Cell.class, "l", long.class); CELL_O = l.findVarHandle(Cell.class, "o", Object.class);
+        } catch (ReflectiveOperationException e) { throw new Error(e); }
+    }
+    static void atomics() {
+        AtomicInteger i = new AtomicInteger(3); AtomicLong l = new AtomicLong(4); AtomicReference<Object> r = new AtomicReference<>("r"); AtomicBoolean b = new AtomicBoolean();
+        AtomicReferenceArray<String> a = new AtomicReferenceArray<>(4); AtomicLongArray n = new AtomicLongArray(3); ConcurrentHashMap<Object, Object> m = new ConcurrentHashMap<>();
+        Cell c = new Cell(); byte[] bytes = new byte[24];
+        for (int k = 0; k < 12; k++) {
+            mix(i.getAndAdd(k)); mix(i.compareAndSet(k, 5) ? 1 : 2); mix(i.compareAndSet(i.get(), k * 3) ? 1 : 2); mix(l.incrementAndGet()); mix(l.compareAndSet(5, 1L << 40) ? 1 : 2); mix(l.updateAndGet(x -> x * 3));
+            mix(r.compareAndSet("r", new String("n" + k)) ? 1 : 2); mix(r.getAndSet("r")); mix(b.getAndSet(k % 3 == 0) ? 1 : 2); mix(a.compareAndSet(k & 3, null, "a" + k) ? 1 : 2); mix(a.get(k & 3)); mix(n.addAndGet(k % 3, k));
+            m.put("m" + k % 5, k); m.computeIfAbsent(k, x -> "v" + x); mix(new TreeMap<>(Map.copyOf(m).entrySet().stream().collect(java.util.stream.Collectors.toMap(e -> e.getKey().toString(), Map.Entry::getValue))));
+            mix((int) CELL_I.getAndAdd(c, k)); mix(CELL_L.compareAndSet(c, 0L, -7L) ? 1 : 2); mix((long) CELL_L.getAcquire(c)); CELL_O.setRelease(c, "o" + k); mix((Object) CELL_O.getVolatile(c)); LONGS_IN_BYTES.set(bytes, k, 0x1122334455667788L * k); mix((long) LONGS_IN_BYTES.get(bytes, k + 1));
+            mix(c.getClass().getName()); mix(Thread.currentThread().getName()); mix(Arrays.hashCode(bytes));
+        }
+    }
+
     // ---- threads ----
     static int shared; static volatile int turns; static final Object LOCK = new Object();
     static int busy(int n) { int r = 1; for (int i = 0; i < n; i++) r = r * 31 + i; return r; }
@@ -309,6 +339,7 @@ public class JitCheck {
         for (int i = 0; i < ROUNDS; i++) exceptions();       part("exceptions");
         for (int i = 0; i < ROUNDS; i++) monitors();         part("monitors");
         for (int i = 0; i < ROUNDS; i++) garbage(i);         part("garbage");
+        for (int i = 0; i < ROUNDS; i++) atomics();          part("atomics");
         threads();                                           part("threads");
         mix(loops(30000));                                   part("loops");
         for (int i = 0; i < 2; i++) try { endless(0); } catch (StackOverflowError e) { mix("overflow"); }
