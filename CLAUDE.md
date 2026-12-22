@@ -78,8 +78,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   gleichzeitig offen sein können und `JOptionPane` sowie `paintComponent` funktionieren.
 
 ### 4. JIT
-- JIT aus totis auf den Interpreter von JDK 27 portieren. Größtes Risiko:
-  Interpreter, Objektlayout und GC-Schnittstellen haben sich seit JDK 21 geändert.
+- Geplant war, den JIT aus totis auf JDK 27 zu portieren. Entschieden wurde ein eigener,
+  der auf den Frames des Interpreters arbeitet (Gründe unter „Stand“).
 - Zuschaltbar halten, der Interpreter bleibt Rückfallebene.
 - Vergleichstests JIT gegen Interpreter übernehmen.
 - **Fertig, wenn:** alle Vergleichstests bestehen und `javac` sowie Swing messbar
@@ -142,4 +142,21 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
   - Vom Projektinhaber in Firefox auf Android geprüft. Nicht bestätigt: Firefox auf dem
     Desktop, Safari/iPad.
-- [ ] Etappe 4
+- [ ] Etappe 4: Auf dem Branch fertig und mit einem hier gebauten Wasm-JDK geprüft. Es fehlen
+  der vollständige Build in Actions und die Prüfung durch den Projektinhaber.
+  - Kein Port aus totis, sondern ein eigener Übersetzer (`port/jit`, Patch 0005, beschrieben
+    in `docs/jit.md`). Gründe: Der von totis lässt alle Klassen unter `java/`, `jdk/` und
+    `sun/` aus, verliert Zeilennummern und bemerkt nicht, wenn Klassen entladen werden.
+  - Abschaltbar mit `-XX:-UseWasmJIT`, in der Session über `jvmOptions`.
+  - Dazu: Native Methoden werden direkt statt über JavaScript aufgerufen. Davon profitiert
+    auch der Interpreter.
+  - Vergleichstests bestanden: `tests/jit_test.js` und alle 53 Programme aus totis
+    (nicht ins Repo übernommen). `javac` erzeugt mit und ohne JIT dieselben Klassen.
+    Die Tests zu Fenstern, Session und Hello laufen mit JIT durch.
+  - Messwerte im Cloud-Container, Etappe 3 → jetzt. Chromium: `javac` für eine kleine Klasse
+    3,3–3,9 → 1,8–2,3 s, Swing-Beispiel übersetzen 6,2–7,1 → 2,4 s, `java` und JVM-Start
+    unverändert. Node, ohne → mit JIT: Swing-Fenster neu zeichnen 36 → 12 ms, erneut
+    übersetzen in einer Session 2,4 → 0,6 s, enge Schleife 1.800 → 60 ms.
+  - Download: `java.wasm` 7,6 MB (vorher 7,5), `jdk.bundle.gz` unverändert.
+  - Grenze: 12.000 übersetzte Methoden und Schleifen je JVM, danach nur noch interpretiert.
+  - Nicht ausgeführt: Firefox, Safari/iPad.

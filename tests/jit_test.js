@@ -29,6 +29,10 @@ const modes = {
 
 async function main() {
   await run("javac", "JitCheck.java");
+  // Without any compiled code the comparison would say nothing.
+  const log = await run("java", "-XX:+UseSerialGC", "-XX:+PrintWasmJIT", "JitCheck");
+  const compiled = log.match(/^wasm jit: .* JitCheck\..*, \d+ bytecodes, \d+ bytes/gm) || [];
+  if (compiled.length < 20 || log.includes("not valid")) throw new Error(`not compiled:\n${log.slice(-3000)}`);
   const names = Object.keys(modes);
   const outputs = await Promise.all(
     names.map((name) => run("java", "-XX:+UseSerialGC", ...modes[name], "JitCheck")));

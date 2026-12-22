@@ -13,8 +13,9 @@ OpenJDK's configure and make run twice on the same patched source:
 
 | Piece | Role |
 | :--- | :--- |
-| `third_party/openjdk/patches/` | The changes to OpenJDK: build support for the target, Zero on 32-bit wasm, the `WASM32` architecture, and `java.desktop` without X11. |
+| `third_party/openjdk/patches/` | The changes to OpenJDK: build support for the target, Zero on 32-bit wasm, the `WASM32` architecture, `java.desktop` without X11, and where the interpreter enters compiled code. |
 | `port/awt/` | AWT and Swing for a page. See [Windows](windows.md). |
+| `port/jit/` | Compiles hot methods to WebAssembly. See [Compiled code](jit.md). |
 | `port/build.sh` | Runs configure and make for the host and the target. |
 | `port/gen_dlfcn.py` | Generates `dlopen` and `dlsym` over every JNI and JVM entry point in the static libraries. wasm has no dynamic symbol table, so the JDK's lookups by name need this table. |
 | `port/shim/` | Linux calls Emscripten lacks (`sysinfo`, CPU affinity, `sendfile`, ...), an `mmap` that supports HotSpot's reserve and commit, and standard input. |

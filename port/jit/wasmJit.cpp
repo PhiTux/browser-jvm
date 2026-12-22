@@ -163,6 +163,11 @@ static int jit_call(interpreterState istate, Method* callee) {
   thread->reset_last_Java_frame();
   stack->set_sp(istate->stack() + 1);
   WasmEntry* entry = callee->wasm_entries();
+  if (JvmtiExport::has_redefined_a_class()) {
+    // Code that was running has the old address.
+    if (callee->is_old()) callee = callee->get_new_method();
+    entry = nullptr;
+  }
   if (entry != nullptr && entry->bci == 0 && entry->index > 0 && entry->exits < WasmJITRecompileExits &&
       !callee->is_synchronized()) {
     call_compiled(callee, entry, stack, thread);
@@ -2687,9 +2692,7 @@ static void compile(Method* method, int bci) {
   } else if (entry->index != 0 && entry->exits < WasmJITRecompileExits) {
     return;  // another thread was here
   }
-  if (entry_count == max_entries || !UseSerialGC || JvmtiExport::can_post_interpreter_events() ||
-      JvmtiExport::can_hotswap_or_post_breakpoint()) {
-    // The code calls methods by address, so it would miss their redefinition.
+  if (entry_count == max_entries || !UseSerialGC || JvmtiExport::can_post_interpreter_events()) {
     entry->index = entry->index > 0 ? entry->index : -1;
     entry->exits = min_jint;
     return;
@@ -2717,6 +2720,9 @@ static void compile(Method* method, int bci) {
 }
 
 bool WasmJit::enter(Method* method, InterpreterFrame* frame, JavaThread* thread) {
+  // Code has the addresses of other methods, and parts of them. When a class
+  // has been redefined, all is left to the interpreter.
+  if (JvmtiExport::has_redefined_a_class()) return false;
   WasmEntry* entry = method->wasm_entries();
   if (entry == nullptr || entry->bci != 0) {
     if (++*method->wasm_calls_addr() < WasmJITCallThreshold) return false;
@@ -2763,7 +2769,7 @@ int WasmJit::enter_loop(interpreterState istate) {
   int bci = (int) (istate->bcp() - method->code_base());
   // The code begins with an empty stack. At bci 0 it is the method's own,
   // which returns differently.
-  if (bci == 0 || istate->stack() != istate->stack_base() - 1) {
+  if (bci == 0 || istate->stack() != istate->stack_base() - 1 || JvmtiExport::has_redefined_a_class()) {
     *method->wasm_loops_addr() = 0;
     return -1;
   }

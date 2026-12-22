@@ -25,7 +25,7 @@ It is not a JVM written from scratch. The VM is HotSpot's Zero interpreter, the 
 | Component | Version |
 | :--- | :--- |
 | OpenJDK | 27.0.1.1 (`jdk-27.0.1.1-ga` from jdk27u) |
-| VM | Zero, interpreter only |
+| VM | Zero, with a [compiler to WebAssembly](jit.md) for hot code |
 | Emscripten | 7.0.1 |
 
 ## Next
@@ -34,6 +34,7 @@ It is not a JVM written from scratch. The VM is HotSpot's Zero interpreter, the 
 - [Running jars](running-jars.md)
 - [Running under Node](node.md)
 - [Windows: AWT and Swing](windows.md)
+- [Compiled code](jit.md)
 - [Limitations](limitations.md)
 - [How it works](architecture.md)
 - [Building](building.md)
