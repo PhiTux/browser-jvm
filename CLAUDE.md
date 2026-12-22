@@ -29,7 +29,7 @@ Zwei getrennte Produkte:
 - OpenJDK 27, HotSpot Zero (reiner Interpreter), wasm32, Emscripten, Bazel.
 - `javac`, `java`, `jshell` laufen laut Projekt im Browser und unter Node.
 - Jeder Befehl startet eine neue JVM (`web/jvm-host.js`, `web/runner.js`).
-- `java.desktop` fehlt im Laufzeit-Image, der Build ist `--enable-headless-only`.
+- `java.desktop` fehlte beim Fork im Laufzeit-Image (seit Etappe 3 enthalten).
 - Threads sind Web Worker. Die Seite braucht COOP/COEP-Header.
 - Speicher: 256 MB Start, höchstens 4 GB.
 
@@ -127,8 +127,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Schnittstelle: `web/session.js`, beschrieben in `docs/session.md`. JVM-Seite:
     `session/java`. Testseite: `/playground/session.html`.
   - Firefox und Safari wurden noch nicht ausgeführt.
-- [ ] Etappe 3: umgesetzt, wartet auf den Actions-Build und den Test durch den
-  Projektinhaber.
+- [x] Etappe 3: Der vollständige Build samt Tests lief in Actions in 26 Minuten durch, die
+  veröffentlichte Seite wurde vom Projektinhaber geprüft.
   - Aufbau und Grenzen: `docs/windows.md`. Zum Ausprobieren: Beispiel „Fenster (Swing)“
     auf `/playground/session.html`.
   - Grundlage ist OpenJDKs eigenes LWAWT (`port/awt/install.py`), nicht der Code aus totis.
@@ -140,6 +140,5 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `jdk.bundle.gz` 25,0 MB (vorher 18,1), `java.wasm` 7,5 MB (vorher 4,9).
   - Chromium im Container: erstes Fenster 0,7 s, zweites 0,07 s, `JOptionPane` 0,1 s.
     Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
-  - Noch nicht ausgeführt: der vollständige Bazel-Build mit diesen Änderungen, Firefox,
-    Safari, Touch-Bedienung.
+  - Nicht bestätigt: Firefox, Safari/iPad, Touch-Bedienung.
 - [ ] Etappe 4
