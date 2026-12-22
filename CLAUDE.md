@@ -104,8 +104,9 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 - Import und Export von BlueJ-Projekten als ZIP. `package.bluej` enthält unter anderem
   die Positionen im Klassendiagramm und muss beim Export erhalten bleiben.
 - JARs mit reinem Bytecode zulassen. Bei `.dll`, `.so`, `.dylib`, `.jnilib` warnen.
-- Bewertete JUnit-Tests auf dem Server ausführen, da Ergebnisse aus dem Browser
-  manipulierbar sind.
+- JUnit-Tests laufen nur im Browser, verschleiert. Der Server führt keinen Schülercode aus.
+  Nachprüfen kann die Lehrkraft im eigenen Browser. Neue Tests mit JUnit 6 (noch nicht in
+  der Runtime ausprobiert), alte JUnit-4-Tests möglichst weiter unterstützen.
 - Zunächst ohne: Debugger mit Haltepunkten, Stride-Klassen. Time-Travel-Debugger: siehe „Später“.
 
 ## Bekannte Grenzen
@@ -117,7 +118,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 ## Offene Fragen
 
 - Welche Geräte und Browser nutzen die Schüler? (iPads: siehe „Später“)
-- Welche Bibliotheken werden im Unterricht benutzt?
+- Welche Bibliotheken werden im Unterricht benutzt? (Antwort bisher: beliebige)
 - Welche Java-Version sollen Schülerprogramme höchstens verwenden dürfen?
 
 ## Arbeitsweise
