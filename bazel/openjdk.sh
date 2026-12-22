@@ -8,7 +8,7 @@
 set -euo pipefail
 EXECROOT="$PWD"
 abs() { case "$1" in /*) echo "$1" ;; *) echo "$EXECROOT/$1" ;; esac; }
-for v in JDKSRC PORT_BUILD BOOTJDK MAKE_BIN M4_BIN AUTOCONF_DIR HOSTJDK LIBFFI \
+for v in JDKSRC PORT_BUILD BOOTJDK MAKE_BIN M4_BIN AUTOCONF_DIR HOSTJDK LIBFFI FONTS \
          EM_BIN_PATH NODE_JS_PATH BAZEL_PYTHON_RELPATH \
          OUT_JAVA_HOME OUT_LAUNCHER OUT_WASM OUT_JMODS; do
   [[ -n "${!v:-}" ]] && printf -v "$v" '%s' "$(abs "${!v}")"
@@ -23,6 +23,7 @@ mkdir -p "$HOME" "$TMPDIR" "$WORK/bin"
 # javac, which resolves them, would find each file outside its module's
 # source path; and nothing the build writes can reach the fetched source.
 cp -RL "$JDKSRC" "$WORK/src"
+chmod -R u+w "$WORK/src" # port/awt/install.py adds to it
 JDKSRC="$WORK/src"
 
 # GNU make and m4 by the names configure looks for.
@@ -65,7 +66,7 @@ CACHE = '$EM_CACHE'
 FROZEN_CACHE = True
 CONFIG
     export PATH="$(dirname "$NODE_JS_PATH"):$PATH"
-    export BUILDDIR="$WORK/build" BUILD_JDK="$HOSTJDK" LIBFFI
+    export BUILDDIR="$WORK/build" BUILD_JDK="$HOSTJDK" LIBFFI FONTS
     port_build configure
     port_build make static-jdk-image jmods
     cp "$WORK/build/images/static-jdk/bin/java" "$OUT_LAUNCHER"

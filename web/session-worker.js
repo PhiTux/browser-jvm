@@ -35,21 +35,23 @@ function session(host, factory, post, receive) {
     "-Dstdout.encoding=UTF-8", "-Dstderr.encoding=UTF-8",
     ...["java.lang", "java.math", "java.time", "java.util", "java.util.concurrent"].flatMap((p) =>
       ["--add-opens", "java.base/" + p + "=browserjvm.session"]),
+    "--add-opens", "java.desktop/javax.swing=browserjvm.session",
     "--add-modules", "ALL-DEFAULT",
     "-p", DIR + "/session.jar",
     "-m", "browserjvm.session/browserjvm.session.Main",
     DIR + "/control", DIR + "/lib", WORK,
   ];
 
-  let Module = null, input = null;
+  let Module = null, input = null, toWindows = () => {};
 
   receive((m) => {
     if (m.type === "start") start(m);
     else if (m.type === "request") input.write(frame(m.text));
     else if (m.type === "files") file(m);
+    else if (m.type.startsWith("awt-")) toWindows(m);
   });
 
-  function start({ wasm, bundle, jar, libraries, files }) {
+  function start({ wasm, bundle, jar, libraries, files, screen }) {
     runJava({
       factory,
       jdk: parseBundle(bundle),
@@ -58,6 +60,7 @@ function session(host, factory, post, receive) {
       stdin: (i) => { input = i; },
       stdout: (data) => post({ type: "out", fd: 1, data }, [data.buffer]),
       stderr: (data) => post({ type: "out", fd: 2, data }, [data.buffer]),
+      windows: screen && { screen, post, attach: (receive) => { toWindows = receive; } },
       setup(module, flush) {
         Module = module;
         const FS = Module.FS;

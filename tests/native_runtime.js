@@ -32,7 +32,8 @@ module.exports = function nativeRuntime(javaHome, jar) {
       const java = spawn(path.join(javaHome, "bin/java"), [
         ...["java.lang", "java.math", "java.time", "java.util", "java.util.concurrent"].flatMap((p) =>
           ["--add-opens", "java.base/" + p + "=browserjvm.session"]),
-        "-Dstdout.encoding=UTF-8", "--add-modules", "ALL-DEFAULT",
+        "-Dstdout.encoding=UTF-8", "--add-opens", "java.desktop/javax.swing=browserjvm.session",
+        "--add-modules", "ALL-DEFAULT",
         "-p", path.resolve(jar), "-m", "browserjvm.session/browserjvm.session.Main", control, lib, work,
       ], { cwd: work, env, stdio: "pipe" });
       java.stdin.on("error", () => {});

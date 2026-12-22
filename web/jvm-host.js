@@ -86,11 +86,13 @@
   //   stdout(bytes), stderr(bytes)  Uint8Array chunks
   //   setup(Module, flush)  called before main, to add to the filesystem;
   //                 flush() hands on output that is still buffered
+  //   windows    { screen, post(message, transfer), attach(receive) } to show
+  //                 AWT's windows (web/windows.js); without it, AWT is headless
   //   options    extra Module settings (wasm module, script URL, mounts)
-  function runJava({ factory, jdk, args, cwd = WORK, workspace = [], env = {}, stdin, stdout, stderr, setup, options = {} }) {
+  function runJava({ factory, jdk, args, cwd = WORK, workspace = [], env = {}, stdin, stdout, stderr, setup, windows, options = {} }) {
     return new Promise((resolve, reject) => {
       const out = stream(stdout), err = stream(stderr);
-      let input = null;
+      let input = null, display = null;
       const Module = Object.assign({
         arguments: args,
         thisProgram: JAVA_HOME + "/bin/java",
@@ -111,9 +113,11 @@
           Object.assign(Module.ENV, { HOME: "/home/java", USER: "java", LANG: "C.UTF-8" }, env);
           FS.init(() => null, out.put, err.put);
           if (stdin) stdin(input = attachStdin(Module));
+          if (windows) display = attachWindows(Module, windows);
         }],
         onExit(code) {
           if (input) input.close();
+          if (display) display.close();
           out.flush();
           err.flush();
           resolve({ code, workspace: readTree(Module.FS, WORK) });
@@ -160,6 +164,37 @@
         if (open) Module._jvm_stdin_push(-1);
       },
     };
+  }
+
+  // AWT's windows, for port/awt/java.desktop/emscripten/native: commands and
+  // pixels go out as messages, the user's input comes in as such.
+  function attachWindows(Module, { screen, post, attach }) {
+    let open = true;
+    Module.awt = {
+      screen: () => screen.width << 16 | screen.height,
+      send(op, window, a, b, c, d, text) {
+        post({ type: "awt", op, window, a, b, c, d, text }, []);
+      },
+      present(window, address, stride, width, height, x, y, w, h) {
+        const data = new Uint8ClampedArray(w * h * 4), memory = new Uint8Array(Module.wasmMemory.buffer);
+        for (let row = 0; row < h; row++) {
+          const at = address + (y + row) * stride + x * 4;
+          data.set(memory.subarray(at, at + w * 4), row * w * 4);
+        }
+        post({ type: "awt-pixels", window, width, height, x, y, w, h, data }, [data.buffer]);
+      },
+    };
+    attach((m) => {
+      if (!open) return;
+      if (m.type === "awt-presented") return Module._awt_presented(m.window);
+      const [type, window, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0] = m.data;
+      if (m.text) {
+        const units = new Uint16Array(Module.wasmMemory.buffer, Module._awt_text(m.text.length), m.text.length);
+        for (let i = 0; i < units.length; i++) units[i] = m.text.charCodeAt(i);
+      }
+      Module._awt_event(type, window, a, b, c, d, e, f, g);
+    });
+    return { close() { open = false; } };
   }
 
   // Bytes from FS device callbacks, handed on in chunks: at each newline,

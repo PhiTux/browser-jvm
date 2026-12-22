@@ -20,7 +20,10 @@ import sys
 
 # What the launcher and class library read from java.home. Native libraries
 # and launchers are linked into java.wasm, so they are left out.
-KEEP = ("release", "conf/", "lib/modules", "lib/jvm.cfg", "lib/tzdb.dat", "lib/security/")
+KEEP = (
+    "release", "conf/", "lib/modules", "lib/jvm.cfg", "lib/tzdb.dat", "lib/security/",
+    "lib/fontconfig.bfc", "lib/fonts/", "lib/psfont",
+)
 
 
 def main():

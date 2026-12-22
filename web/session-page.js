@@ -239,6 +239,7 @@ async function isolate() {
     const loaded = performance.now();
     session = await JavaSession.start({
       runtime,
+      windows: new JavaWindows(),
       onOutput: (fd, bytes) => print(decoders[fd].decode(bytes, { stream: true }), fd === 2),
       onRestart: forgetObjects,
     });

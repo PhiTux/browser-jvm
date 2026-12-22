@@ -55,6 +55,8 @@ function sendStdin(bytes) {
 
 // ---- the worker ------------------------------------------------------------
 
+const windows = new JavaWindows();
+
 function startWorker() {
   ready = false;
   worker = new Worker("runner.js?v=" + encodeURIComponent(BUILD));
@@ -62,11 +64,14 @@ function startWorker() {
   worker.onerror = (e) => {
     setStatus("The worker failed: " + (e.message || "see the console"), "error");
   };
-  worker.postMessage({ type: "init" });
+  windows.post = (m) => worker.postMessage(m);
+  worker.postMessage({ type: "init", screen: windows.screen });
   setStatus("Loading");
 }
 
 const handlers = {
+  awt: (m) => windows.receive(m),
+  "awt-pixels": (m) => windows.receive(m),
   status: (m) => setStatus(m.text),
   phase(m) {
     busy(phaseText(m.tool, m.args), PHASE_LABELS[m.tool] || "Running");
@@ -95,6 +100,7 @@ const handlers = {
       const rest = decoders[fd].decode();
       if (rest) write(rest, fd === 2 ? "err" : "");
     }
+    windows.clear();
     if (m.code) write("[exit " + m.code + "]\n", "note");
     running = false;
     busy(null);
@@ -144,6 +150,7 @@ function run(line) {
 function stop() {
   if (!running) return;
   worker.terminate();
+  windows.clear();
   running = false;
   busy(null);
   write("^C\n[stopped]\n", "note");

@@ -173,12 +173,13 @@ def _openjdk_wasm_jdk_impl(ctx):
             "OUT_WASM": wasm.path,
             "OUT_JMODS": jmods.path,
         },
-        extra_inputs = [host_jdk, libffi] + ctx.files._emscripten,
+        extra_inputs = [host_jdk, libffi] + ctx.files._emscripten + ctx.files._fonts,
         # Python and Node.js, which emcc runs.
         extra_tool_files = [cc_toolchain.all_files],
         extra_env = {
             "HOSTJDK": host_jdk.path,
             "LIBFFI": libffi.path,
+            "FONTS": ctx.files._fonts[0].dirname,
             "EM_BIN_PATH": em_env["EM_BIN_PATH"],
             "EM_CONFIG_PATH": em_env["EM_CONFIG_PATH"],
             "NODE_JS_PATH": em_env["NODE_JS_PATH"],
@@ -212,6 +213,7 @@ openjdk_wasm_jdk = rule(
             default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
         ),
         "_emscripten": attr.label(default = "//bazel/toolchains:emscripten", cfg = "exec"),
+        "_fonts": attr.label(default = "@dejavu_fonts//:ttf"),
     },
     toolchains = _TOOLCHAINS + use_cpp_toolchain(),
     fragments = ["cpp"],
