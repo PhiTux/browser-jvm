@@ -66,14 +66,14 @@
       compile(), bundle(), get("session.jar").then((r) => r.arrayBuffer()).then((b) => new Uint8Array(b)),
     ]);
     return {
-      launch({ libraries, files, onMessage }) {
+      launch({ libraries, files, screen, onMessage }) {
         const worker = new Worker(base + "session-worker.js" + query);
         worker.onmessage = ({ data }) => onMessage(data);
         worker.onerror = (e) => {
           e.preventDefault();
           onMessage({ type: "crash", message: e.message || "the worker failed" });
         };
-        worker.postMessage({ type: "start", wasm, bundle: jdk, jar, libraries, files });
+        worker.postMessage({ type: "start", wasm, bundle: jdk, jar, libraries, files, screen });
         return { post: (m) => worker.postMessage(m), terminate: () => worker.terminate() };
       },
     };
@@ -86,13 +86,13 @@
     const bundle = shared(require("zlib").gunzipSync(fs.readFileSync(path.join(site, "jdk.bundle.gz"))));
     const jarBytes = new Uint8Array(fs.readFileSync(jar || path.join(site, "session.jar")));
     return {
-      launch({ libraries, files, onMessage }) {
+      launch({ libraries, files, screen, onMessage }) {
         const worker = new Worker(path.join(__dirname, "session-worker.js"), {
           workerData: { launcher: path.resolve(site, "java.js") },
         });
         worker.on("message", onMessage);
         worker.on("error", (e) => onMessage({ type: "crash", message: String(e && e.message || e) }));
-        worker.postMessage({ type: "start", wasm, bundle, jar: jarBytes, libraries, files });
+        worker.postMessage({ type: "start", wasm, bundle, jar: jarBytes, libraries, files, screen });
         return { post: (m) => worker.postMessage(m), terminate: () => worker.terminate() };
       },
     };
@@ -134,6 +134,8 @@
     //   runtime      from loadRuntime or loadNodeRuntime
     //   libraries    { name.jar: bytes } on the project's class path
     //   files        { path: bytes or text } in the project's directory
+    //   windows      a JavaWindows (windows.js) to show AWT and Swing windows;
+    //                without it, programs that open one get a HeadlessException
     //   onOutput(fd, bytes)  what the project prints; fd is 1 or 2
     //   onRestart({ reason, message, exitCode })  the JVM was replaced: every
     //                object is gone, the classes are there again
@@ -144,10 +146,11 @@
       return session;
     }
 
-    constructor({ runtime, libraries, files, onOutput, onRestart }) {
+    constructor({ runtime, libraries, files, windows, onOutput, onRestart }) {
       this._runtime = runtime;
       this._libraries = entries(libraries).map(([name, data]) => [name, toBytes(data)]);
       this._files = entries(files).map(([path, data]) => [path, toBytes(data)]);
+      this._windows = windows || null;
       this._onOutput = onOutput || (() => {});
       this._onRestart = onRestart || (() => {});
       this._classFiles = {}; // name: base64, to load into the next JVM
@@ -322,12 +325,15 @@
       Object.assign(jvm, this._runtime.launch({
         libraries: this._libraries,
         files: this._files,
+        screen: this._windows && this._windows.screen,
         onMessage: (m) => { if (this._jvm === jvm) this._message(jvm, m); },
       }));
+      if (this._windows) this._windows.post = (m) => jvm.post(m);
     }
 
     _message(jvm, m) {
       if (m.type === "out") this._onOutput(m.fd, m.data);
+      else if (m.type.startsWith("awt")) this._windows.receive(m);
       else if (m.type === "message") {
         const { id, result, error, event } = JSON.parse(m.text);
         if (event === "ready") {
@@ -364,6 +370,10 @@
       this._jvm = null;
       if (!jvm) return;
       jvm.terminate();
+      if (this._windows) {
+        this._windows.post = () => {};
+        this._windows.clear();
+      }
       for (const request of jvm.pending.values()) request.reject(error);
       jvm.pending.clear();
     }

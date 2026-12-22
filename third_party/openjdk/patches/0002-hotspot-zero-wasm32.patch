@@ -248,3 +248,21 @@ index 60164e62e..171a14c47 100644
  #include "waitBarrier_linux.hpp"
  typedef LinuxWaitBarrier WaitBarrierDefault;
  #else
+diff --git a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
+index a25cd936c..fdd3b3fdd 100644
+--- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
++++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
+@@ -302,7 +302,12 @@ JRT_END
+ 
+ #define METHOD istate->method()
+ #define GET_METHOD_COUNTERS(res)
+-#define DO_BACKEDGE_CHECKS(skip, branch_pc)
++// Without a poll here, a loop that calls no method would hold up every
++// safepoint, and so the whole VM at the next collection.
++#define DO_BACKEDGE_CHECKS(skip, branch_pc)                 \
++    if ((skip) <= 0) {                                      \
++      RETURN_SAFEPOINT;                                     \
++    }
+ 
+ /*
+  * For those opcodes that need to have a GC point on a backwards branch

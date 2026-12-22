@@ -26,8 +26,7 @@ openjdk_wasm_jdk(
 )
 
 # The JDK the playground runs: what a typical program or jar uses, plus the
-# tools the site offers (javac, jar, javap, jdeps, jshell). java.desktop is
-# not built (no AWT or Swing), nor anything that needs it.
+# tools the site offers (javac, jar, javap, jdeps, jshell), and AWT and Swing.
 jlink_image(
     name = "jdk_image",
     jdk = ":wasm_jdk",
@@ -35,6 +34,7 @@ jlink_image(
     modules = [
         "java.base",
         "java.compiler",
+        "java.desktop",
         "java.instrument",
         "java.logging",
         "java.management",

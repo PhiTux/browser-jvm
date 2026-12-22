@@ -69,6 +69,7 @@ public class Programm {
     public static void endlos() { while (true) { } }
     public static void schlafen() throws Exception { Thread.sleep(1000000); }
     public static void hintergrund() { new Thread(() -> { while (true) { } }).start(); }
+    public static int aufraeumen() { System.gc(); return 1; }
     public static void ende() { System.exit(3); }
     public static int tief(int n) { return tief(n + 1) + 1; }
     public static void schreiben() throws Exception { Files.writeString(Path.of("daten.txt"), "Größe"); }
@@ -235,6 +236,8 @@ async function main() {
     },
     async "a thread left running does not outlive a reset"() {
       await s.invoke("Programm", "hintergrund");
+      // A collection has to stop that loop too, although it calls no method.
+      await s.invoke("Programm", "aufraeumen");
       await s.reset();
       assert.deepEqual(restarts.splice(0), ["threads"]);
       assert.equal((await s.listClasses()).length, 4);

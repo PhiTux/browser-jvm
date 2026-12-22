@@ -12,6 +12,7 @@
 #             links a java.base with an identical release string
 #   BUILD_JDK that host JDK, if not $HOSTBUILDDIR/images/jdk
 #   EMSDK_BIN emscripten bin repo root (contains bin/ and emscripten/)
+#   FONTS     directory with the DejaVu fonts (.ttf), for AWT and Swing
 #   LIBFFI    wasm libffi prefix (include/, lib/libffi.a)
 #   BUILD_CC / BUILD_CXX  host C/C++ compilers for build tools
 #   EMSDK_PYTHON  python for emscripten and port/gen_dlfcn.py
@@ -64,6 +65,8 @@ do_host() {
 }
 
 do_configure() {
+  : "${FONTS:?}"
+  "$EMSDK_PYTHON" "$PORT/awt/install.py" "$JDKSRC" "$FONTS"
   mkdir -p "$BUILDDIR"
   cd "$BUILDDIR"
   bash "$JDKSRC/configure" "${COMMON_FLAGS[@]}" \

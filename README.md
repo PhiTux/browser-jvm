@@ -69,6 +69,7 @@ node port/run-node.js bazel-bin/site java Hello
 - [Running jars](docs/running-jars.md)
 - [Running under Node](docs/node.md)
 - [A JVM that stays up](docs/session.md), for an IDE
+- [Windows: AWT and Swing](docs/windows.md)
 - [Limitations](docs/limitations.md)
 - [How it works](docs/architecture.md)
 - [Building](docs/building.md)

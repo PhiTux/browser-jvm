@@ -13,7 +13,8 @@ OpenJDK's configure and make run twice on the same patched source:
 
 | Piece | Role |
 | :--- | :--- |
-| `third_party/openjdk/patches/` | The changes to OpenJDK: build support for the target, Zero on 32-bit wasm, and the `WASM32` architecture. |
+| `third_party/openjdk/patches/` | The changes to OpenJDK: build support for the target, Zero on 32-bit wasm, the `WASM32` architecture, and `java.desktop` without X11. |
+| `port/awt/` | AWT and Swing for a page. See [Windows](windows.md). |
 | `port/build.sh` | Runs configure and make for the host and the target. |
 | `port/gen_dlfcn.py` | Generates `dlopen` and `dlsym` over every JNI and JVM entry point in the static libraries. wasm has no dynamic symbol table, so the JDK's lookups by name need this table. |
 | `port/shim/` | Linux calls Emscripten lacks (`sysinfo`, CPU affinity, `sendfile`, ...), an `mmap` that supports HotSpot's reserve and commit, and standard input. |
@@ -46,5 +47,6 @@ Emscripten performs system calls on one runtime thread. A read that waited there
 | `web/jvm-host.js` | Runs the JVM in a browser or Node. |
 | `web/session.js`, `session-worker.js`, `session/java/` | One JVM that stays up, with access to its objects. See [A JVM that stays up](session.md). |
 | `web/session.html`, `session-page.js` | A page to try that out. |
+| `web/windows.js` | Shows AWT and Swing windows. |
 | `web/sw.js` | Cross-origin isolation and caching. |
 | `port/run-node.js` | The Node command-line host. |

@@ -379,16 +379,18 @@ public final class Main {
     }
 
     /**
-     * Interrupts the project's threads and waits for them to end. Returns how
+     * Closes the project's windows, interrupts its threads and waits for them to end. Returns how
      * many did not: only ending the JVM stops those.
      */
     private int quiet() {
+        if (busy) stopping = true;
+        Windows.close(GRACE_MS);
         int left = running();
         if (left == 0) return 0;
-        stopping = true;
-        projectThreads.interrupt();
         long end = System.nanoTime() + GRACE_MS * 1_000_000;
         while ((left = running()) > 0 && System.nanoTime() < end) {
+            // Again each time: AWT starts another event thread if events are left.
+            projectThreads.interrupt();
             try {
                 Thread.sleep(5);
             } catch (InterruptedException e) {

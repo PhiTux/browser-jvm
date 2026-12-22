@@ -45,6 +45,7 @@ http_archive(
         "//third_party/openjdk:patches/0001-build-wasm32-emscripten-target.patch",
         "//third_party/openjdk:patches/0002-hotspot-zero-wasm32.patch",
         "//third_party/openjdk:patches/0003-java-base-wasm32-architecture.patch",
+        "//third_party/openjdk:patches/0004-java-desktop-emscripten.patch",
     ],
     sha256 = "53eae070fbefbb649cce038eadb79f9a8e88750e3ba99cf2441413c44d33f67a",
     strip_prefix = "jdk27u-" + OPENJDK_COMMIT,
@@ -81,6 +82,16 @@ http_archive(
     sha256 = "a699fda2b090c4b46cb79cf60c4dacfce480eb05742c0de66acf3af174a47f92",
     strip_prefix = "libffi-3.8.2",
     urls = ["https://github.com/libffi/libffi/releases/download/v3.8.2/libffi-3.8.2.tar.gz"],
+)
+
+# The fonts of AWT and Swing: a page's JVM finds none on its system. This is
+# the release 2.37 of dejavu-fonts.github.io, as packed for npm.
+http_archive(
+    name = "dejavu_fonts",
+    build_file = "//third_party/dejavu:dejavu_fonts.BUILD",
+    sha256 = "b7013ac58f9225250619db82cfb72e99c37ca8195f2b5a06a9e6a95bc5e1c84a",
+    strip_prefix = "package",
+    urls = ["https://registry.npmjs.org/dejavu-fonts-ttf/-/dejavu-fonts-ttf-2.37.3.tgz"],
 )
 
 # The website's npm packages.

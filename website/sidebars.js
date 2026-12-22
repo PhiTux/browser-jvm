@@ -6,6 +6,7 @@ module.exports = {
     "running-jars",
     "node",
     "session",
+    "windows",
     "limitations",
     "architecture",
     "building",

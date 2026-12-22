@@ -12,6 +12,7 @@ title: A JVM that stays up
 const runtime = await loadRuntime();   // in Node: loadNodeRuntime("bazel-bin/site")
 const session = await JavaSession.start({
   runtime,
+  windows: new JavaWindows(),          // optional, in a page: shows AWT and Swing windows
   onOutput: (fd, bytes) => { /* what the project prints */ },
 });
 
@@ -66,6 +67,7 @@ An object has the same id each time it is returned, so equal ids mean the same o
 
 - A successful `compile` puts the classes in a new class loader and drops every object. After a failed one, the old classes and objects are still there.
 - `stop` first interrupts the project's threads. If they end within 0.2 s, the objects remain. An endless loop ignores the interrupt; then the JVM is replaced, and the objects are gone.
+- `stop`, `reset` and `compile` close the windows the project opened (see [Windows](windows.md)).
 - `System.exit` and a crash replace the JVM too. `reset` and `compile` do if threads of the project keep running.
 
 A new JVM has the same classes, libraries and files. `onRestart({ reason })` reports it.

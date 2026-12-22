@@ -4,7 +4,7 @@ title: Using the playground
 
 # Using the playground
 
-The [playground](pathname:///playground/) has three panes: files, an editor and a terminal. The first visit downloads the JDK, about 18 MB of `jdk.bundle.gz` and a 5 MB `java.wasm`. The browser caches both until the next build, so later visits start at once.
+The [playground](pathname:///playground/) has three panes: files, an editor and a terminal. The first visit downloads the JDK, about 25 MB of `jdk.bundle.gz` and a 7 MB `java.wasm`. The browser caches both until the next build, so later visits start at once.
 
 ## Files
 

@@ -6,10 +6,10 @@ package(default_visibility = ["//visibility:public"])
 exports_files(["build.sh"])
 
 # What OpenJDK's build reads from the port: shims, headers, the dlfcn
-# table generator.
+# table generator, AWT for the page.
 filegroup(
     name = "srcs",
-    srcs = glob(["include/**", "shim/**"]) + ["gen_dlfcn.py"],
+    srcs = glob(["awt/**", "include/**", "shim/**"]) + ["gen_dlfcn.py"],
 )
 
 py_binary(

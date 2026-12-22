@@ -122,14 +122,24 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `jdk.bundle.gz` 18,1 MB, `java.wasm` 4,9 MB, `java.js` 0,2 MB.
   - Anhaltspunkt, einmal gemessen in Chromium 159 headless im Cloud-Container (4 Kerne):
     `java -version` 0,9 s, `javac` für eine kleine Klasse 3,4 s, `java` damit 0,3 s.
-- [ ] Etappe 2: umgesetzt, wartet auf Test durch den Projektinhaber.
+- [x] Etappe 2: Der vollständige Build lief in Actions durch, die Testseite wurde vom
+  Projektinhaber geprüft.
   - Schnittstelle: `web/session.js`, beschrieben in `docs/session.md`. JVM-Seite:
     `session/java`. Testseite: `/playground/session.html`.
-  - Alle Punkte unter „Fertig, wenn“ sind mit dem fertigen Wasm-Build von GitHub Pages in
-    Chromium und unter Node ausgeführt (`tests/session_test.js`).
-  - Chromium im Container: JVM-Start 1,1 s, erstes Übersetzen 3,4 s, Methodenaufruf unter
-    0,1 s, Endlosschleife abbrechen samt Neustart 1,1 s.
-  - Noch nicht ausgeführt: der vollständige Bazel-Build mit diesen Änderungen (nur die
-    neuen Regeln, in einem verkleinerten Workspace), Firefox und Safari.
-- [ ] Etappe 3
+  - Firefox und Safari wurden noch nicht ausgeführt.
+- [ ] Etappe 3: umgesetzt, wartet auf den Actions-Build und den Test durch den
+  Projektinhaber.
+  - Aufbau und Grenzen: `docs/windows.md`. Zum Ausprobieren: Beispiel „Fenster (Swing)“
+    auf `/playground/session.html`.
+  - Grundlage ist OpenJDKs eigenes LWAWT (`port/awt/install.py`), nicht der Code aus totis.
+  - Mit einem hier gebauten Wasm-JDK ausgeführt: alle Punkte unter „Fertig, wenn“ in
+    Chromium, dazu `tests/windows_test.js`, `session_test.js` und `smoke_test.js` unter Node.
+  - Dabei behoben: Eine Schleife ohne Methodenaufruf in einem Nebenthread hielt bei der
+    nächsten Garbage Collection die ganze JVM an (Patch 0002, `DO_BACKEDGE_CHECKS`).
+    Enge Schleifen laufen dadurch etwa ein Drittel langsamer, `javac` nicht messbar.
+  - Download: `jdk.bundle.gz` 25,0 MB (vorher 18,1), `java.wasm` 7,5 MB (vorher 4,9).
+  - Chromium im Container: erstes Fenster 0,7 s, zweites 0,07 s, `JOptionPane` 0,1 s.
+    Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
+  - Noch nicht ausgeführt: der vollständige Bazel-Build mit diesen Änderungen, Firefox,
+    Safari, Touch-Bedienung.
 - [ ] Etappe 4

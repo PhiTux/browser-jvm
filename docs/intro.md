@@ -33,6 +33,7 @@ It is not a JVM written from scratch. The VM is HotSpot's Zero interpreter, the 
 - [Using the playground](playground.md)
 - [Running jars](running-jars.md)
 - [Running under Node](node.md)
+- [Windows: AWT and Swing](windows.md)
 - [Limitations](limitations.md)
 - [How it works](architecture.md)
 - [Building](building.md)

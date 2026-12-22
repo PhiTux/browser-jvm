@@ -34,6 +34,7 @@ function host() {
 
   let factory, jdk, wasm;
   let files = new Map(); // workspace: path -> Uint8Array
+  let screen = null, toWindows = () => {}; // AWT's windows, on the page
   let input = null; // standard input of the running JVM
 
   // One message at a time, in order: a write sent while the workspace is
@@ -43,6 +44,9 @@ function host() {
   self.onmessage = ({ data }) => {
     if (data.type === "stdin") {
       if (input) data.data ? input.write(data.data) : input.end();
+    } else if (data.type.startsWith("awt-")) {
+      if (data.data && data.data[0] === 8) screen = { width: data.data[2], height: data.data[3] };
+      toWindows(data);
     } else queue = queue.then(() => handle(data));
   };
 
@@ -68,6 +72,7 @@ function host() {
   }
 
   async function init(m) {
+    screen = m.screen;
     files = await loadWorkspace();
     if (!files.size) files = new Map(DEFAULT_FILES.map(([p, t]) => [p, encoder.encode(t)]));
     await changed();
@@ -147,6 +152,7 @@ function host() {
       stdin: (i) => { input = i; },
       stdout: (data) => out(data, 1),
       stderr: (data) => out(data, 2),
+      windows: { screen, post, attach: (receive) => { toWindows = receive; } },
       options: {
         instantiateWasm(imports, done) {
           WebAssembly.instantiate(wasm, imports).then((instance) => done(instance, wasm));
@@ -155,6 +161,7 @@ function host() {
       },
     });
     input = null;
+    toWindows = () => {};
     files = new Map(result.workspace);
     await changed();
     return result.code;

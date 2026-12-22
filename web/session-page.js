@@ -1,7 +1,7 @@
 // session.html: tries out session.js by hand. Not the IDE, only its engine.
 "use strict";
 
-const EXAMPLE = `import java.util.Scanner;
+const KONTO = `import java.util.Scanner;
 
 public class Konto {
     private static int anzahl = 0;
@@ -44,6 +44,76 @@ public class Konto {
     }
 }
 `;
+
+const FENSTER = `import java.awt.*;
+import java.awt.event.*;
+import java.util.ArrayList;
+import java.util.List;
+import javax.swing.*;
+
+public class Fenster extends JFrame {
+    private final JTextField name = new JTextField("Ada", 12);
+    private final List<Point> punkte = new ArrayList<>();
+    private Color farbe = new Color(200, 60, 40);
+    private int klicks = 0;
+
+    public Fenster(String titel) {
+        super(titel);
+        JButton gruss = new JButton("Grüßen");
+        gruss.addActionListener(e -> {
+            klicks++;
+            JOptionPane.showMessageDialog(this, "Hallo " + name.getText() + "!");
+        });
+        JPanel oben = new JPanel();
+        oben.add(new JLabel("Name:"));
+        oben.add(name);
+        oben.add(gruss);
+        add(oben, BorderLayout.NORTH);
+        add(new Leinwand(), BorderLayout.CENTER);
+        setSize(420, 320);
+        setLocation(60 + (int) (Math.random() * 300), 120);
+        setDefaultCloseOperation(DISPOSE_ON_CLOSE);
+        setVisible(true);
+    }
+
+    public void setFarbe(int rot, int gruen, int blau) {
+        farbe = new Color(rot, gruen, blau);
+        repaint();
+    }
+
+    public int getKlicks() {
+        return klicks;
+    }
+
+    /** Malt einen Kreis, wo die Maus gedrückt oder gezogen wird. */
+    private class Leinwand extends JPanel {
+        Leinwand() {
+            setBackground(Color.WHITE);
+            MouseAdapter maus = new MouseAdapter() {
+                public void mousePressed(MouseEvent e) { mouseDragged(e); }
+                public void mouseDragged(MouseEvent e) {
+                    punkte.add(e.getPoint());
+                    repaint();
+                }
+            };
+            addMouseListener(maus);
+            addMouseMotionListener(maus);
+        }
+
+        @Override
+        protected void paintComponent(Graphics g) {
+            super.paintComponent(g);
+            g.setColor(Color.GRAY);
+            g.drawString("Hier mit der Maus malen", 20, 30);
+            g.setColor(farbe);
+            for (Point p : punkte) {
+                g.fillOval(p.x - 8, p.y - 8, 16, 16);
+            }
+        }
+    }
+}
+`;
+const EXAMPLES = { Konto: KONTO, Fenster: FENSTER };
 
 const $ = (id) => document.getElementById(id);
 const decoders = { 1: new TextDecoder(), 2: new TextDecoder() };
@@ -186,7 +256,8 @@ function forgetObjects() {
   $("inspector").replaceChildren();
 }
 
-$("source").value = EXAMPLE;
+$("source").value = KONTO;
+$("example").onchange = () => { $("source").value = EXAMPLES[$("example").value]; };
 
 $("compile").onclick = () => attempt("Übersetzen", async () => {
   const text = $("source").value;
@@ -239,6 +310,7 @@ async function isolate() {
     const loaded = performance.now();
     session = await JavaSession.start({
       runtime,
+      windows: new JavaWindows(),
       onOutput: (fd, bytes) => print(decoders[fd].decode(bytes, { stream: true }), fd === 2),
       onRestart: forgetObjects,
     });

@@ -1,0 +1,177 @@
+Build java.desktop for wasm32-emscripten.
+
+AWT for a web page comes from port/awt/install.py, which adds
+src/java.desktop/emscripten. X11, GTK, CUPS, fontconfig and ALSA are left
+out, and fonts are added.
+
+diff --git a/make/autoconf/libraries.m4 b/make/autoconf/libraries.m4
+index cc5eb984e..066f5908c 100644
+--- a/make/autoconf/libraries.m4
++++ b/make/autoconf/libraries.m4
+@@ -74,7 +74,7 @@ AC_DEFUN_ONCE([LIB_DETERMINE_DEPENDENCIES],
+     NEEDS_LIB_FREETYPE=true
+   fi
+ 
+-  # Emscripten has no desktop, sound or print system; java.desktop is not built.
++  # Emscripten has no X11, sound or print system. Windows go to a web page.
+   if test "x$OPENJDK_TARGET_OS_ENV" = xlinux.emscripten; then
+     NEEDS_LIB_X11=false
+     NEEDS_LIB_FONTCONFIG=false
+diff --git a/make/common/Modules.gmk b/make/common/Modules.gmk
+index 553b1bc92..0733168ac 100644
+--- a/make/common/Modules.gmk
++++ b/make/common/Modules.gmk
+@@ -54,10 +54,10 @@ ifeq ($(INCLUDE_SA), false)
+   MODULES_FILTER += jdk.hotspot.agent
+ endif
+ 
+-# Emscripten (wasm) has no desktop: drop java.desktop and everything needing it
++# Emscripten (wasm): tools that need other processes or a debugger, and
++# desktop programs, are left out
+ ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
+-  MODULES_FILTER += java.desktop java.se jdk.accessibility jdk.editpad \
+-      jdk.hotspot.agent jdk.jconsole jdk.jpackage jdk.unsupported.desktop
++  MODULES_FILTER += jdk.editpad jdk.hotspot.agent jdk.jconsole jdk.jpackage
+   # No SCTP sockets either
+   MODULES_FILTER += jdk.sctp
+ endif
+@@ -80,6 +80,10 @@ TOP_SRC_DIRS += \
+     $(TOPDIR)/src \
+     #
+ 
++ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++  # AWT for a web page (port/awt/install.py)
++  SRC_SUBDIRS += emscripten/classes
++endif
+ SRC_SUBDIRS += $(OPENJDK_TARGET_OS)/classes
+ ifneq ($(OPENJDK_TARGET_OS), $(OPENJDK_TARGET_OS_TYPE))
+   SRC_SUBDIRS += $(OPENJDK_TARGET_OS_TYPE)/classes
+@@ -260,6 +264,9 @@ FindAllUpgradeableModules = \
+ 
+ ################################################################################
+ 
++ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++  LEGAL_SUBDIRS += emscripten/legal
++endif
+ LEGAL_SUBDIRS += $(OPENJDK_TARGET_OS)/legal
+ ifneq ($(OPENJDK_TARGET_OS), $(OPENJDK_TARGET_OS_TYPE))
+   LEGAL_SUBDIRS += $(OPENJDK_TARGET_OS_TYPE)/legal
+diff --git a/make/modules/java.desktop/Copy.gmk b/make/modules/java.desktop/Copy.gmk
+index 9acca9f68..e5bb5f60e 100644
+--- a/make/modules/java.desktop/Copy.gmk
++++ b/make/modules/java.desktop/Copy.gmk
+@@ -51,6 +51,19 @@ TARGETS += $(PSFONTPROPFILE_TARGET_FILES)
+ # Copy and filter the legal files depending on what 3rd party components are
+ # bundled or linked from the OS.
+ #
++ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++  # A page's JVM finds no fonts on its system: it brings its own.
++  PORT_FONTS_SRC_DIR := $(TOPDIR)/src/java.desktop/emscripten/data/fonts
++
++  $(LIB_DST_DIR)/fonts/%: $(PORT_FONTS_SRC_DIR)/%
++	$(call install-file)
++
++  TARGETS += $(patsubst $(PORT_FONTS_SRC_DIR)/%, $(LIB_DST_DIR)/fonts/%, \
++      $(wildcard $(PORT_FONTS_SRC_DIR)/*.ttf))
++endif
++
++################################################################################
++
+ ifeq ($(USE_EXTERNAL_LIBJPEG), true)
+   LEGAL_EXCLUDES += jpeg.md
+ endif
+diff --git a/make/modules/java.desktop/Java.gmk b/make/modules/java.desktop/Java.gmk
+index bab6186fb..7587672a7 100644
+--- a/make/modules/java.desktop/Java.gmk
++++ b/make/modules/java.desktop/Java.gmk
+@@ -47,6 +47,12 @@ EXCLUDE_FILES += \
+     #
+ 
+ ifeq ($(call isTargetOs, macosx), true)
++  EXCLUDE_X11 := true
++else ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++  EXCLUDE_X11 := true
++endif
++
++ifeq ($(EXCLUDE_X11), true)
+   # exclude all X11 on Mac.
+   EXCLUDES += \
+       sun/awt/screencast \
+diff --git a/make/modules/java.desktop/Lib.gmk b/make/modules/java.desktop/Lib.gmk
+index 830e0553c..0af1af6a8 100644
+--- a/make/modules/java.desktop/Lib.gmk
++++ b/make/modules/java.desktop/Lib.gmk
+@@ -37,7 +37,24 @@ $(call FillFindCache, $(wildcard $(TOPDIR)/src/java.desktop/*/native))
+ include lib/AwtLibraries.gmk
+ include lib/ClientLibraries.gmk
+ 
+-ifeq ($(call isTargetOs, aix), false)
++ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++  ##############################################################################
++  # Build libawt_wasm: windows on a web page. No libjsound: there is no ALSA.
++  ##############################################################################
++
++  $(eval $(call SetupJdkLibrary, BUILD_LIBAWT_WASM, \
++      NAME := awt_wasm, \
++      SRC := $(TOPDIR)/src/java.desktop/emscripten/native/libawt_wasm, \
++      OPTIMIZATION := HIGHEST, \
++      CFLAGS := -std=gnu11, \
++      EXTRA_HEADER_DIRS := java.base:libjava, \
++      DISABLED_WARNINGS_clang := dollar-in-identifier-extension \
++          gnu-zero-variadic-macro-arguments, \
++      JDK_LIBS := java.base:libjava, \
++  ))
++
++  TARGETS += $(BUILD_LIBAWT_WASM)
++else ifeq ($(call isTargetOs, aix), false)
+   ##############################################################################
+   # Build libjsound
+   ##############################################################################
+diff --git a/make/modules/java.desktop/lib/AwtLibraries.gmk b/make/modules/java.desktop/lib/AwtLibraries.gmk
+index 887dfab01..333cf4c88 100644
+--- a/make/modules/java.desktop/lib/AwtLibraries.gmk
++++ b/make/modules/java.desktop/lib/AwtLibraries.gmk
+@@ -201,6 +201,12 @@ ifeq ($(call isTargetOs, windows macosx), false)
+     LIBAWT_HEADLESS_ONLY_EXPORTED := true
+   endif
+ 
++  ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++    # Neither fontconfig, CUPS nor X11
++    LIBAWT_HEADLESS_EXCLUDE_FILES += CUPSfuncs.c fontpath.c \
++        X11FontScaler_md.c X11TextRenderer_md.c
++  endif
++
+   $(eval $(call SetupJdkLibrary, BUILD_LIBAWT_HEADLESS, \
+       NAME := awt_headless, \
+       EXTRA_SRC := $(LIBAWT_HEADLESS_EXTRA_SRC), \
+diff --git a/make/modules/java.desktop/lib/ClientLibraries.gmk b/make/modules/java.desktop/lib/ClientLibraries.gmk
+index 2326505d1..6d9f3769c 100644
+--- a/make/modules/java.desktop/lib/ClientLibraries.gmk
++++ b/make/modules/java.desktop/lib/ClientLibraries.gmk
+@@ -380,6 +380,9 @@ else ifeq ($(call isTargetOs, macosx), true)
+       fontpath.c lcdglyph.c
+ else
+   LIBFONTMANAGER_EXCLUDE_FILES += fontpath.c lcdglyph.c
++  ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++    LIBFONTMANAGER_EXCLUDE_FILES += X11FontScaler.c X11TextRenderer.c
++  endif
+ endif
+ 
+ LIBFONTMANAGER_CFLAGS += $(X_CFLAGS) -DLE_STANDALONE -DHEADLESS
+diff --git a/src/java.desktop/share/classes/javax/swing/UIManager.java b/src/java.desktop/share/classes/javax/swing/UIManager.java
+index f6b3895fd..856b4a63a 100644
+--- a/src/java.desktop/share/classes/javax/swing/UIManager.java
++++ b/src/java.desktop/share/classes/javax/swing/UIManager.java
+@@ -416,11 +416,7 @@ public String toString() {
+         else if (osType == OSInfo.OSType.MACOSX) {
+             iLAFs.add(new LookAndFeelInfo("Mac OS X", "com.apple.laf.AquaLookAndFeel"));
+         }
+-        else {
+-            // GTK is not shipped on Windows.
+-            iLAFs.add(new LookAndFeelInfo("GTK+",
+-                  "com.sun.java.swing.plaf.gtk.GTKLookAndFeel"));
+-        }
++        // GTK is not part of the wasm port.
+         installedLAFs = iLAFs.toArray(new LookAndFeelInfo[iLAFs.size()]);
+     }
+ 
