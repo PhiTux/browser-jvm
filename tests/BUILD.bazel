@@ -18,6 +18,22 @@ js_test(
     entry_point = "smoke_test.js",
 )
 
+# AWT and Swing windows, with the test in the place of the page.
+js_test(
+    name = "windows_test",
+    size = "large",
+    args = [
+        "$(rootpath //:site)",
+        "$(rootpath //session:session_jar)",
+    ],
+    data = [
+        "//:site",
+        "//session:session_jar",
+        "//web:session",
+    ],
+    entry_point = "windows_test.js",
+)
+
 # One JVM that stays up: compile, create objects, call methods, inspect,
 # stop.
 js_test(

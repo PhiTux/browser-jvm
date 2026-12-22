@@ -17,6 +17,7 @@ import java.awt.HeadlessException;
 import java.awt.Insets;
 import java.awt.Point;
 import java.awt.RenderingHints;
+import java.awt.SystemColor;
 import java.awt.SystemTray;
 import java.awt.Taskbar;
 import java.awt.Toolkit;
@@ -286,6 +287,16 @@ public final class WasmToolkit extends LWToolkit {
     @Override
     protected RenderingHints getDesktopAAHints() {
         return new RenderingHints(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+    }
+
+    /** For AWT's own components; Swing's have the colours of their look and feel. */
+    @Override
+    protected void loadSystemColors(int[] colors) {
+        colors[SystemColor.TEXT] = 0xffffffff;
+        colors[SystemColor.TEXT_HIGHLIGHT] = 0xffb8cfe5;
+        colors[SystemColor.TEXT_HIGHLIGHT_TEXT] = 0xff000000;
+        colors[SystemColor.CONTROL] = 0xffeeeeee;
+        colors[SystemColor.MENU] = 0xffeeeeee;
     }
 
     @Override

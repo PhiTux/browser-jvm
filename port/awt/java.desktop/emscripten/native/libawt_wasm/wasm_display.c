@@ -234,13 +234,3 @@ Java_sun_awt_wasm_WasmDisplay_present(JNIEnv* env, jclass cls, jint id, jintArra
     }, id, w->pixels, width * 4, width, height, left, top, right - left, bottom - top);
     return JNI_TRUE;
 }
-
-// ---- natives of shared classes that each platform supplies ----
-
-JNIEXPORT void JNICALL Java_sun_awt_SunToolkit_closeSplashScreen(JNIEnv* env, jclass cls) {
-}
-
-// No CUPS: there are no printers, rather than an UnsatisfiedLinkError.
-JNIEXPORT jboolean JNICALL Java_sun_print_CUPSPrinter_initIDs(JNIEnv* env, jclass cls) {
-    return JNI_FALSE;
-}

@@ -12,9 +12,9 @@ Zero is an interpreter with no JIT, so Java code runs far slower than on a deskt
 
 The browser JDK is a jlink image with these modules:
 
-`java.base`, `java.compiler`, `java.instrument`, `java.logging`, `java.management`, `java.naming`, `java.net.http`, `java.prefs`, `java.scripting`, `java.sql`, `java.sql.rowset`, `java.transaction.xa`, `java.xml`, `java.xml.crypto`, `jdk.charsets`, `jdk.compiler`, `jdk.crypto.ec`, `jdk.httpserver`, `jdk.jartool`, `jdk.jdeps`, `jdk.jshell`, `jdk.localedata` (English only), `jdk.net`, `jdk.unsupported`, `jdk.zipfs`.
+`java.base`, `java.compiler`, `java.desktop`, `java.instrument`, `java.logging`, `java.management`, `java.naming`, `java.net.http`, `java.prefs`, `java.scripting`, `java.sql`, `java.sql.rowset`, `java.transaction.xa`, `java.xml`, `java.xml.crypto`, `jdk.charsets`, `jdk.compiler`, `jdk.crypto.ec`, `jdk.httpserver`, `jdk.jartool`, `jdk.jdeps`, `jdk.jshell`, `jdk.localedata` (English only), `jdk.net`, `jdk.unsupported`, `jdk.zipfs`.
 
-There is no `java.desktop`: no AWT, Swing or `javax.imageio`.
+AWT and Swing work in the page, with some limits: see [Windows](windows.md).
 
 ## Platform
 
