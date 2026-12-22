@@ -85,6 +85,20 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 - **Fertig, wenn:** alle Vergleichstests bestehen und `javac` sowie Swing messbar
   schneller sind als in Etappe 3.
 
+## Später (noch nicht begonnen)
+
+- **Speicher auf iPads:** Auf einem iPad bricht die Testseite nach mehrmaligem Neuladen mit
+  „jvm crashed: out of memory“ ab (vom Projektinhaber gemeldet). iPads sind erwünscht, aber
+  kein Muss. Noch ungeprüfte Ansätze: JVM und Worker beim Verlassen der Seite beenden
+  (`pagehide`), `INITIAL_MEMORY` und `MAXIMUM_MEMORY` senken, kleinerer Thread-Pool.
+- **Vorschläge beim Tippen:** Die IDE soll Autovervollständigung über `javac` in der Runtime
+  bekommen. Ein Versuch außerhalb des Repos brauchte je Anfrage 0,3 bis 0,4 s (Node, Container).
+  Nötig ist dafür eine Operation in der Session-Schnittstelle, möglichst in derselben JVM.
+- **Time-Travel-Debugger:** Den Ablauf eines Programms aufzeichnen und vor- und zurückgehen,
+  mit aktueller Zeile, Variablen und Feldern. Erster Ansatz zum Prüfen: nur die Klassen des
+  Projekts beim Laden (`ProjectLoader`) mit Aufzeichnung versehen, statt HotSpot zu ändern.
+  Das vertrüge sich voraussichtlich mit dem JIT. Offen sind Obergrenze und Tempo.
+
 ## Anforderungen der IDE (gehören nicht in dieses Repo)
 
 - Import und Export von BlueJ-Projekten als ZIP. `package.bluej` enthält unter anderem
@@ -92,7 +106,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 - JARs mit reinem Bytecode zulassen. Bei `.dll`, `.so`, `.dylib`, `.jnilib` warnen.
 - Bewertete JUnit-Tests auf dem Server ausführen, da Ergebnisse aus dem Browser
   manipulierbar sind.
-- Zunächst ohne: Debugger mit Haltepunkten, Stride-Klassen.
+- Zunächst ohne: Debugger mit Haltepunkten, Stride-Klassen. Time-Travel-Debugger: siehe „Später“.
 
 ## Bekannte Grenzen
 
@@ -102,7 +116,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 
 ## Offene Fragen
 
-- Welche Geräte und Browser nutzen die Schüler, sind iPads dabei?
+- Welche Geräte und Browser nutzen die Schüler? (iPads: siehe „Später“)
 - Welche Bibliotheken werden im Unterricht benutzt?
 - Welche Java-Version sollen Schülerprogramme höchstens verwenden dürfen?
 
