@@ -12,6 +12,7 @@ title: A JVM that stays up
 const runtime = await loadRuntime();   // in Node: loadNodeRuntime("bazel-bin/site")
 const session = await JavaSession.start({
   runtime,
+  windows: new JavaWindows(),          // optional, in a page: shows AWT and Swing windows
   onOutput: (fd, bytes) => { /* what the project prints */ },
 });
 

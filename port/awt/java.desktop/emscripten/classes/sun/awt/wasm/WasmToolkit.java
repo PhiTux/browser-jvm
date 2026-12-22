@@ -356,7 +356,8 @@ public final class WasmToolkit extends LWToolkit {
 
     @Override
     public SystemTrayPeer createSystemTray(SystemTray target) {
-        throw new HeadlessException("no system tray");
+        // SystemTray.isSupported asks for one first.
+        return null;
     }
 
     @Override

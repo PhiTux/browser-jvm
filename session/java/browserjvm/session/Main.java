@@ -387,9 +387,10 @@ public final class Main {
         Windows.close(GRACE_MS);
         int left = running();
         if (left == 0) return 0;
-        projectThreads.interrupt();
         long end = System.nanoTime() + GRACE_MS * 1_000_000;
         while ((left = running()) > 0 && System.nanoTime() < end) {
+            // Again each time: AWT starts another event thread if events are left.
+            projectThreads.interrupt();
             try {
                 Thread.sleep(5);
             } catch (InterruptedException e) {

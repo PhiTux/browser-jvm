@@ -3,6 +3,7 @@ package browserjvm.session;
 import java.awt.Window;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Arrays;
 import java.util.Collection;
 import javax.swing.Timer;
 
@@ -17,7 +18,11 @@ final class Windows {
      */
     static void close(long millis) {
         // Asking AWT itself would start it.
-        boolean used = Thread.getAllStackTraces().keySet().stream().anyMatch((t) -> t.getName().startsWith("AWT-"));
+        ThreadGroup root = Thread.currentThread().getThreadGroup();
+        while (root.getParent() != null) root = root.getParent();
+        Thread[] threads = new Thread[root.activeCount() + 20];
+        int count = root.enumerate(threads);
+        boolean used = Arrays.stream(threads, 0, count).anyMatch((t) -> t.getName().startsWith("AWT-"));
         if (!used) return;
         Thread closer = new Thread(() -> {
             stopTimers();

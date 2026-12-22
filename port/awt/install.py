@@ -15,6 +15,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 REPLACE = {
+    "LWToolkit.java": [
+        # There is neither here.
+        ("isDesktopSupported() {\n        return true;", "isDesktopSupported() {\n        return false;"),
+        ("isTaskbarSupported() {\n        return true;", "isTaskbarSupported() {\n        return false;"),
+    ],
     "LWWindowPeer.java": [
         ("((CGraphicsDevice) config.getDevice())\n                .getScreenInsets();",
          "java.awt.Toolkit.getDefaultToolkit()\n                .getScreenInsets(config);"),
@@ -81,6 +86,10 @@ def main():
         target = os.path.join(desktop, "emscripten/data/fonts", font + ".ttf")
         put(target, read(os.path.join(sys.argv[2], font + ".ttf")))
         wanted.add(target)
+    # javadoc's pages use the same fonts. jlink wants one text under one name.
+    target = os.path.join(desktop, "emscripten/legal/dejavufonts.md")
+    put(target, read(os.path.join(sys.argv[1], "src/jdk.javadoc/share/legal/dejavufonts.md")))
+    wanted.add(target)
     # GendataFontConfig.gmk looks here, and compiles it.
     put(os.path.join(desktop, "linux/data/fontconfig/fontconfig.properties"),
         read(os.path.join(HERE, "fonts/fontconfig.properties")))

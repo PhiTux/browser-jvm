@@ -98,10 +98,10 @@ index bab6186fb..7587672a7 100644
    EXCLUDES += \
        sun/awt/screencast \
 diff --git a/make/modules/java.desktop/Lib.gmk b/make/modules/java.desktop/Lib.gmk
-index 830e0553c..cb7f3098b 100644
+index 830e0553c..0af1af6a8 100644
 --- a/make/modules/java.desktop/Lib.gmk
 +++ b/make/modules/java.desktop/Lib.gmk
-@@ -37,7 +37,23 @@ $(call FillFindCache, $(wildcard $(TOPDIR)/src/java.desktop/*/native))
+@@ -37,7 +37,24 @@ $(call FillFindCache, $(wildcard $(TOPDIR)/src/java.desktop/*/native))
  include lib/AwtLibraries.gmk
  include lib/ClientLibraries.gmk
  
@@ -115,6 +115,7 @@ index 830e0553c..cb7f3098b 100644
 +      NAME := awt_wasm, \
 +      SRC := $(TOPDIR)/src/java.desktop/emscripten/native/libawt_wasm, \
 +      OPTIMIZATION := HIGHEST, \
++      CFLAGS := -std=gnu11, \
 +      EXTRA_HEADER_DIRS := java.base:libjava, \
 +      DISABLED_WARNINGS_clang := dollar-in-identifier-extension \
 +          gnu-zero-variadic-macro-arguments, \
