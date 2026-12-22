@@ -112,6 +112,9 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 - Schnelle Iteration am Port: `port/build.sh` direkt mit dauerhaftem Build-Verzeichnis
   aufrufen, siehe `docs/building.md`.
 - Nur als erledigt melden, was tatsächlich ausgeführt wurde.
+- Patches unter `third_party/openjdk/patches` brauchen vor jeder Datei eine Zeile
+  `diff --git a/… b/…`. Ohne sie scheitert Bazel, auch wenn `patch` sie annimmt. Der erste
+  Actions-Build von Etappe 4 brach deshalb ab.
 
 ## Stand
 
