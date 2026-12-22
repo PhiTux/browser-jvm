@@ -36,6 +36,8 @@ All return promises.
 | `loadClasses(classFiles)` | Loads classes compiled earlier, `{ binary name: bytes }`. |
 | `listClasses()` | The project's classes: name, kind, modifiers, superclass, interfaces. |
 | `describeClass(name)` | The same with `constructors`, `methods` and `fields`. Takes JDK classes too. |
+| `complete(sources, file, offset)` | What can be written at a place in a source that is still being typed. See [Completion](#completion). |
+| `parameters(sources, file, offset)` | The call whose arguments that place is in. |
 | `construct(class, args, { signature })` | Creates an object. |
 | `invoke(target, method, args)` | Calls a method of an object, or a static one if `target` is a class name. |
 | `inspect(target, { offset, limit })` | An object's fields with inherited and private ones, an array's elements, or a class's static fields. |
@@ -50,6 +52,18 @@ All return promises.
 A diagnostic has `kind` (`error`, `warning`, `note`), `file`, `line`, `column`, `start`, `end`, `code` and `message`.
 
 `method` and `signature` are a signature from `describeClass`, such as `add(int,java.lang.String)`. `method` can also be just a name if only one method of that name takes as many arguments.
+
+## Completion
+
+`complete` takes all sources as they are now, whether they compile or not, and gives `{ start, context, items }`:
+
+- `start` is where the word at `offset` begins, which an item replaces.
+- An item has `name`, `kind` (`method`, `field`, `constant`, `variable`, `class`, `interface`, `enum`, `record`, `annotation`, `typeParameter`, `package`, `keyword`) and `distance`: the larger, the farther away it is declared. Methods also have `type` and `parameters` (`{ name, type }`; `name` is `null` where the JDK does not tell it), variables `type`. `owner`, `doc` (the Javadoc, for the project's own), `deprecated`, `abstract` and `package` are there if they apply.
+- `context` says what fits besides the items. After a dot it is `member`: nothing else. Otherwise the host adds the names the JVM leaves out, because looking up all of them would take long: the JDK's types for `expression`, `new`, `type` and `body` (directly in a class), and keywords. The others are `annotation`, `package` (after `import`) and `none`: a new name is being written, for example.
+
+`parameters` gives `{ start, active, signatures }`, or `null` outside of a call: `signatures` are items, `active` is the index of the argument at `offset`.
+
+Both work while the project runs. The first one after a start takes one to two seconds, later ones about 0.1 s.
 
 ## Values
 
@@ -81,7 +95,7 @@ A failed operation rejects with a `SessionError`. Its `code` is:
 | :--- | :--- |
 | `exception` | The project's code threw. `exception` has `type`, `message`, `frames` and `trace`. |
 | `stopped`, `exited`, `crashed`, `closed` | The call ended with `stop`, with `System.exit` (see `exitCode`), with the JVM, or with `close`. |
-| `busy` | The project is still running. One call runs at a time; `inspect` and the other queries work meanwhile. |
+| `busy` | The project is still running. One call runs at a time; `inspect`, `complete` and the other queries work meanwhile. |
 | `bad-argument`, `no-such-class`, `no-such-member`, `no-such-object` | The request does not fit the project. |
 | `threads`, `libraries` | The JVM was replaced for that reason during the operation. |
 | `error` | Anything else. |

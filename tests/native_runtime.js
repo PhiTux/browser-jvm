@@ -33,6 +33,7 @@ module.exports = function nativeRuntime(javaHome, jar) {
         ...["java.lang", "java.math", "java.time", "java.util", "java.util.concurrent"].flatMap((p) =>
           ["--add-opens", "java.base/" + p + "=browserjvm.session"]),
         "-Dstdout.encoding=UTF-8", "--add-opens", "java.desktop/javax.swing=browserjvm.session",
+        "--add-exports", "jdk.compiler/com.sun.tools.javac.api=browserjvm.session",
         "--add-modules", "ALL-DEFAULT",
         "-p", path.resolve(jar), "-m", "browserjvm.session/browserjvm.session.Main", control, lib, work,
       ], { cwd: work, env, stdio: "pipe" });

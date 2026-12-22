@@ -188,6 +188,18 @@
       return this._request("describeClass", { class: name });
     }
 
+    // What can be written at offset in one of the sources, which need not
+    // compile: { start, context, items }. Also while the project runs.
+    complete(sources, file, offset) {
+      return this._request("complete", { sources: Object.fromEntries(entries(sources)), file, offset });
+    }
+
+    // The call whose arguments offset is in: { start, active, signatures },
+    // or null.
+    parameters(sources, file, offset) {
+      return this._request("parameters", { sources: Object.fromEntries(entries(sources)), file, offset });
+    }
+
     // signature: from describeClass; needed if two constructors take as
     // many arguments. Resolves with { type, id }.
     async construct(className, args = [], { signature = null } = {}) {

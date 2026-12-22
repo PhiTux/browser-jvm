@@ -36,6 +36,7 @@ function session(host, factory, post, receive) {
     ...["java.lang", "java.math", "java.time", "java.util", "java.util.concurrent"].flatMap((p) =>
       ["--add-opens", "java.base/" + p + "=browserjvm.session"]),
     "--add-opens", "java.desktop/javax.swing=browserjvm.session",
+    "--add-exports", "jdk.compiler/com.sun.tools.javac.api=browserjvm.session", // see Completer.java
     "--add-modules", "ALL-DEFAULT",
     "-p", DIR + "/session.jar",
     "-m", "browserjvm.session/browserjvm.session.Main",

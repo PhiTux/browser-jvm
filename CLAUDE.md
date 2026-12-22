@@ -91,9 +91,6 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   „jvm crashed: out of memory“ ab (vom Projektinhaber gemeldet). iPads sind erwünscht, aber
   kein Muss. Noch ungeprüfte Ansätze: JVM und Worker beim Verlassen der Seite beenden
   (`pagehide`), `INITIAL_MEMORY` und `MAXIMUM_MEMORY` senken, kleinerer Thread-Pool.
-- **Vorschläge beim Tippen:** Die IDE soll Autovervollständigung über `javac` in der Runtime
-  bekommen. Ein Versuch außerhalb des Repos brauchte je Anfrage 0,3 bis 0,4 s (Node, Container).
-  Nötig ist dafür eine Operation in der Session-Schnittstelle, möglichst in derselben JVM.
 - **Time-Travel-Debugger:** Den Ablauf eines Programms aufzeichnen und vor- und zurückgehen,
   mit aktueller Zeile, Variablen und Feldern. Erster Ansatz zum Prüfen: nur die Klassen des
   Projekts beim Laden (`ProjectLoader`) mit Aufzeichnung versehen, statt HotSpot zu ändern.
@@ -178,3 +175,9 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `java.wasm` 7,6 MB (vorher 7,5), `jdk.bundle.gz` unverändert.
   - Grenze: 12.000 übersetzte Methoden und Schleifen je JVM, danach nur noch interpretiert.
   - Nicht bestätigt: mit welchem Browser der Projektinhaber geprüft hat, Safari/iPad.
+- [ ] Vorschläge beim Tippen für die IDE: `complete` und `parameters` in `web/session.js`,
+  JVM-Seite in `Completer.java`, beschrieben in `docs/session.md`.
+  - Läuft über `javac` in derselben JVM auf einem eigenen Thread, auch während ein Programm läuft.
+  - Mit den Wasm-Dateien der veröffentlichten Seite unter Node bestanden: `session_test.js` samt
+    den Fällen in `tests/complete_cases.js`. Erste Anfrage 1,8 s, danach meist 50 bis 100 ms.
+  - Noch nicht in Actions gebaut.

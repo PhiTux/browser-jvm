@@ -7,6 +7,8 @@
 const assert = require("assert/strict");
 const { JavaSession, loadNodeRuntime } = require("../web/session.js");
 
+const cases = require("./complete_cases.js");
+
 const native = process.argv[2] === "--native";
 const [where, jar] = process.argv.slice(native ? 3 : 2);
 
@@ -251,6 +253,35 @@ async function main() {
       await assert.rejects(s.invoke("Programm", "tief", [0]), (e) => code("exception")(e) && e.exception.type === "java.lang.StackOverflowError");
       assert.equal((await s.invoke("Konto", "getAnzahl")).value, 0);
       assert.deepEqual(restarts.splice(0), []);
+    },
+    async "names that fit at the cursor"() {
+      const wrong = [];
+      const place = (code) => [{ ...cases.OTHERS, "Hier.java": code.replace("|", "") }, "Hier.java", code.indexOf("|")];
+      for (const [name, { code, context, has = [], not = [] }] of Object.entries(cases.complete)) {
+        const result = await timed("complete " + name, () => s.complete(...place(code)));
+        const found = new Set(result.items.map((item) => item.name));
+        const bad = [...has.filter((x) => !found.has(x)), ...not.filter((x) => found.has(x)).map((x) => "not " + x)];
+        if (context && result.context !== context) bad.push(`context ${result.context}, not ${context}`);
+        if (bad.length) wrong.push(`${name}: ${bad.join(", ")}`);
+      }
+      for (const [name, { code, active, signatures, none }] of Object.entries(cases.parameters)) {
+        const result = await s.parameters(...place(code));
+        const found = result && [result.active, ...result.signatures.map((m) => `${m.name}(${m.parameters.map((p) => `${p.type} ${p.name}`).join(", ")})`)];
+        const wanted = none ? null : [active, ...signatures];
+        if (JSON.stringify(found) !== JSON.stringify(wanted)) wrong.push(`parameters, ${name}: ${JSON.stringify(found)}`);
+      }
+      assert.deepEqual(wrong, []);
+    },
+    async "names while the project runs"() {
+      const endless = assert.rejects(s.invoke("Programm", "endlos"), code("stopped"));
+      const { items } = await s.complete(cases.OTHERS, "Lampe.java", cases.OTHERS["Lampe.java"].indexOf("an = neu"));
+      const schalte = items.find((item) => item.name === "schalte");
+      assert.equal(schalte.doc, "Schaltet sie an oder aus.");
+      assert.equal(schalte.type, "void");
+      await s.stop();
+      await endless;
+      restarts.length = 0;
+      await assert.rejects(s.complete({}, "Fehlt.java", 0), code("bad-argument"));
     },
     async "close"() {
       s.close();
