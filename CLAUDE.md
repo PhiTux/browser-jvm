@@ -145,8 +145,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
   - Vom Projektinhaber in Firefox auf Android geprüft. Nicht bestätigt: Firefox auf dem
     Desktop, Safari/iPad.
-- [ ] Etappe 4: Auf dem Branch fertig und mit einem hier gebauten Wasm-JDK geprüft. Es fehlen
-  der vollständige Build in Actions und die Prüfung durch den Projektinhaber.
+- [x] Etappe 4: Der vollständige Build samt Tests lief in Actions in 35 Minuten durch, die
+  veröffentlichte Seite wurde vom Projektinhaber geprüft.
   - Kein Port aus totis, sondern ein eigener Übersetzer (`port/jit`, Patch 0005, beschrieben
     in `docs/jit.md`). Gründe: Der von totis lässt alle Klassen unter `java/`, `jdk/` und
     `sun/` aus, verliert Zeilennummern und bemerkt nicht, wenn Klassen entladen werden.
@@ -162,4 +162,4 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     übersetzen in einer Session 2,4 → 0,6 s, enge Schleife 1.800 → 60 ms.
   - Download: `java.wasm` 7,6 MB (vorher 7,5), `jdk.bundle.gz` unverändert.
   - Grenze: 12.000 übersetzte Methoden und Schleifen je JVM, danach nur noch interpretiert.
-  - Nicht ausgeführt: Firefox, Safari/iPad.
+  - Nicht bestätigt: mit welchem Browser der Projektinhaber geprüft hat, Safari/iPad.
