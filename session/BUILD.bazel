@@ -1,0 +1,10 @@
+load("//bazel:openjdk.bzl", "java_module_jar")
+
+package(default_visibility = ["//visibility:public"])
+
+# The JVM side of web/session.js, a module the wasm JDK runs.
+java_module_jar(
+    name = "session_jar",
+    srcs = glob(["java/**/*.java"]),
+    out = "session.jar",
+)

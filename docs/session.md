@@ -1,0 +1,96 @@
+---
+title: A JVM that stays up
+---
+
+# A JVM that stays up
+
+`web/session.js` keeps one JVM running and gives JavaScript access to a Java project in it: compile the sources, create objects, call their methods, look at their fields. It is the engine for an IDE in the style of BlueJ. The objects live in the JVM; JavaScript holds their ids.
+
+`session.html`, next to the playground, tries it out by hand.
+
+```js
+const runtime = await loadRuntime();   // in Node: loadNodeRuntime("bazel-bin/site")
+const session = await JavaSession.start({
+  runtime,
+  onOutput: (fd, bytes) => { /* what the project prints */ },
+});
+
+const { success, diagnostics } = await session.compile({ "Konto.java": source });
+const konto = await session.construct("Konto", ["Ada"]);     // { type: "Konto", id: 1 }
+await session.invoke(konto, "einzahlen", [50]);              // { type: "void" }
+await session.invoke(konto, "getStand");                     // { type: "double", value: 50 }
+await session.inspect(konto);                                // { type, id, fields: [...] }
+```
+
+The page has to be cross-origin isolated (see [How it works](architecture.md)). In Node, `loadNodeRuntime` comes from `require("web/session.js")`.
+
+## Operations
+
+All return promises.
+
+| Operation | Meaning |
+| :--- | :--- |
+| `compile(sources, { options })` | Compiles `{ path: text }`, all sources of the project. Gives `{ success, diagnostics, classFiles }`. |
+| `loadClasses(classFiles)` | Loads classes compiled earlier, `{ binary name: bytes }`. |
+| `listClasses()` | The project's classes: name, kind, modifiers, superclass, interfaces. |
+| `describeClass(name)` | The same with `constructors`, `methods` and `fields`. Takes JDK classes too. |
+| `construct(class, args, { signature })` | Creates an object. |
+| `invoke(target, method, args)` | Calls a method of an object, or a static one if `target` is a class name. |
+| `inspect(target, { offset, limit })` | An object's fields with inherited and private ones, an array's elements, or a class's static fields. |
+| `release(object)` | Forgets an object, so that it can be collected. |
+| `reset()` | Drops all objects and static state, keeps the classes. |
+| `stop()` | Ends what is running. Gives `{ restarted }`. |
+| `input(data)`, `endInput()` | Standard input. `endInput` applies to the call that is running. |
+| `writeFile`, `readFile`, `deleteFile`, `readFiles` | The project's directory, where its code runs. |
+| `setLibraries({ name: bytes })` | Replaces the jars on the class path, and with them the JVM. |
+| `close()` | Ends the JVM. |
+
+A diagnostic has `kind` (`error`, `warning`, `note`), `file`, `line`, `column`, `start`, `end`, `code` and `message`.
+
+`method` and `signature` are a signature from `describeClass`, such as `add(int,java.lang.String)`. `method` can also be just a name if only one method of that name takes as many arguments.
+
+## Values
+
+| Java | Result | Argument |
+| :--- | :--- | :--- |
+| `int`, `short`, `byte`, `boolean`, finite `double` and `float`, and their boxes | `{ type, value }` | number or boolean |
+| `long` | `{ type, value }` with `value` a string | number, `BigInt` or string |
+| `char`, `String` | `{ type, value }` with `value` a string | string |
+| NaN, infinities | `{ type, value }` with `value` a string | number |
+| `null` | `{ type, value: null }` | `null` |
+| other objects, arrays | `{ type, id }` | the result, or `{ id }`; an array can also be a JavaScript array |
+
+An object has the same id each time it is returned, so equal ids mean the same object. An object the host has seen stays alive until `release`, `reset` or `compile`.
+
+## What happens to the objects
+
+- A successful `compile` puts the classes in a new class loader and drops every object. After a failed one, the old classes and objects are still there.
+- `stop` first interrupts the project's threads. If they end within 0.2 s, the objects remain. An endless loop ignores the interrupt; then the JVM is replaced, and the objects are gone.
+- `System.exit` and a crash replace the JVM too. `reset` and `compile` do if threads of the project keep running.
+
+A new JVM has the same classes, libraries and files. `onRestart({ reason })` reports it.
+
+## Errors
+
+A failed operation rejects with a `SessionError`. Its `code` is:
+
+| Code | Meaning |
+| :--- | :--- |
+| `exception` | The project's code threw. `exception` has `type`, `message`, `frames` and `trace`. |
+| `stopped`, `exited`, `crashed`, `closed` | The call ended with `stop`, with `System.exit` (see `exitCode`), with the JVM, or with `close`. |
+| `busy` | The project is still running. One call runs at a time; `inspect` and the other queries work meanwhile. |
+| `bad-argument`, `no-such-class`, `no-such-member`, `no-such-object` | The request does not fit the project. |
+| `threads`, `libraries` | The JVM was replaced for that reason during the operation. |
+| `error` | Anything else. |
+
+## How it works
+
+`session-worker.js` runs the JVM in a worker of its own, so ending that worker ends the JVM whatever it is doing. In the JVM, the module in `session/java` reads requests from standard input and writes replies to a device file. The project's `System.in` is a separate stream, and its output goes to file descriptors 1 and 2 as always.
+
+To try changes to `session/java` without a wasm build, run the tests on a native JDK 27:
+
+```bash
+javac -d /tmp/classes $(find session/java -name '*.java')
+jar --create --file /tmp/session.jar -C /tmp/classes .
+node tests/session_test.js --native "$JAVA_HOME" /tmp/session.jar
+```

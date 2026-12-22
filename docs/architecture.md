@@ -44,5 +44,7 @@ Emscripten performs system calls on one runtime thread. A read that waited there
 | `web/index.html`, `app.js`, `style.css`, `highlight.js` | The playground page. |
 | `web/runner.js` | The host worker: the shell, the workspace and the JVM runs. |
 | `web/jvm-host.js` | Runs the JVM in a browser or Node. |
+| `web/session.js`, `session-worker.js`, `session/java/` | One JVM that stays up, with access to its objects. See [A JVM that stays up](session.md). |
+| `web/session.html`, `session-page.js` | A page to try that out. |
 | `web/sw.js` | Cross-origin isolation and caching. |
 | `port/run-node.js` | The Node command-line host. |

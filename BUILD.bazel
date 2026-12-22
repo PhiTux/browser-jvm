@@ -158,6 +158,7 @@ copy_to_directory(
         ":site_index",
         ":wasm_binary",
         ":wasm_launcher",
+        "//session:session_jar",
         "//web:static",
     ],
     # Matched before replace_prefixes: of the image, only its notices.
@@ -166,6 +167,7 @@ copy_to_directory(
         "*_legal/**",
         "jdk_image/legal/**",
         "nojekyll/.nojekyll",
+        "session/session.jar",
         "site_index/index.html",
         "wasm_jdk/java.*",
         "web/*",
@@ -176,6 +178,7 @@ copy_to_directory(
         "libffi_legal/": "legal/",
         "license_legal/": "legal/",
         "nojekyll/": "",
+        "session/": "",
         "site_index/": "",
         "wasm_jdk/": "",
         "web/": "",

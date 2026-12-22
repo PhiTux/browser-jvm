@@ -16,3 +16,13 @@ js_library(
     name = "jvm_host",
     srcs = ["jvm-host.js"],
 )
+
+# One JVM that stays up, for a page or Node.
+js_library(
+    name = "session",
+    srcs = [
+        "session.js",
+        "session-worker.js",
+    ],
+    deps = [":jvm_host"],
+)

@@ -115,7 +115,21 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 
 ## Stand
 
-- [ ] Etappe 1: noch nicht begonnen
-- [ ] Etappe 2
+- [x] Etappe 1: Der GitHub-Actions-Build lief in 43 Minuten durch. Java lässt sich im
+  Playground kompilieren und ausführen (vom Projektinhaber geprüft).
+  - Messwerte auf echten Geräten fehlen noch: Chrome, Firefox, möglichst Safari/iPad,
+    dazu der Speicherbedarf.
+  - Download: `jdk.bundle.gz` 18,1 MB, `java.wasm` 4,9 MB, `java.js` 0,2 MB.
+  - Anhaltspunkt, einmal gemessen in Chromium 159 headless im Cloud-Container (4 Kerne):
+    `java -version` 0,9 s, `javac` für eine kleine Klasse 3,4 s, `java` damit 0,3 s.
+- [ ] Etappe 2: umgesetzt, wartet auf Test durch den Projektinhaber.
+  - Schnittstelle: `web/session.js`, beschrieben in `docs/session.md`. JVM-Seite:
+    `session/java`. Testseite: `/playground/session.html`.
+  - Alle Punkte unter „Fertig, wenn“ sind mit dem fertigen Wasm-Build von GitHub Pages in
+    Chromium und unter Node ausgeführt (`tests/session_test.js`).
+  - Chromium im Container: JVM-Start 1,1 s, erstes Übersetzen 3,4 s, Methodenaufruf unter
+    0,1 s, Endlosschleife abbrechen samt Neustart 1,1 s.
+  - Noch nicht ausgeführt: der vollständige Bazel-Build mit diesen Änderungen (nur die
+    neuen Regeln, in einem verkleinerten Workspace), Firefox und Safari.
 - [ ] Etappe 3
 - [ ] Etappe 4
