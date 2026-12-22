@@ -140,5 +140,6 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `jdk.bundle.gz` 25,0 MB (vorher 18,1), `java.wasm` 7,5 MB (vorher 4,9).
   - Chromium im Container: erstes Fenster 0,7 s, zweites 0,07 s, `JOptionPane` 0,1 s.
     Das Swing-Beispiel zu übersetzen dauert beim ersten Mal 6 bis 7 s.
-  - Nicht bestätigt: Firefox, Safari/iPad, Touch-Bedienung.
+  - Vom Projektinhaber in Firefox auf Android geprüft. Nicht bestätigt: Firefox auf dem
+    Desktop, Safari/iPad.
 - [ ] Etappe 4
