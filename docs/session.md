@@ -57,7 +57,7 @@ A diagnostic has `kind` (`error`, `warning`, `note`), `file`, `line`, `column`, 
 
 `complete` takes all sources as they are now, whether they compile or not, and gives `{ start, context, items }`:
 
-- `start` is where the word at `offset` begins, which an item replaces.
+- `start` is where the word at `offset` begins, which an item replaces. The items are those whose name contains the part of the word before `offset`, whatever the case.
 - An item has `name`, `kind` (`method`, `field`, `constant`, `variable`, `class`, `interface`, `enum`, `record`, `annotation`, `typeParameter`, `package`, `keyword`) and `distance`: the larger, the farther away it is declared. Methods also have `type` and `parameters` (`{ name, type }`; `name` is `null` where the JDK does not tell it), variables `type`. `owner`, `doc` (the Javadoc, for the project's own), `deprecated`, `abstract` and `package` are there if they apply.
 - `context` says what fits besides the items. After a dot it is `member`: nothing else. Otherwise the host adds the names the JVM leaves out, because looking up all of them would take long: the JDK's types for `expression`, `new`, `type` and `body` (directly in a class), and keywords. The others are `annotation`, `package` (after `import`) and `none`: a new name is being written, for example.
 

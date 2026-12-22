@@ -37,12 +37,14 @@ import java.lang.reflect.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 import javax.lang.model.element.Element;
 import javax.lang.model.element.ElementKind;
 import javax.lang.model.element.ExecutableElement;
@@ -92,7 +94,7 @@ final class Completer {
     // ---- names ---------------------------------------------------------------
 
     /**
-     * The names that fit at offset in file. context says what else does, for the host to
+     * The names that contain the word before offset, whatever the case, and fit there. context says what else does, for the host to
      * add: "expression" (JDK types, keywords), "new" and "type" (JDK types), "body" (of a class: JDK types,
      * modifiers), "annotation", "package", "member" (nothing) or "none".
      */
@@ -101,14 +103,15 @@ final class Completer {
         int start = offset, end = offset;
         while (start > 0 && Character.isJavaIdentifierPart(text.charAt(start - 1))) start--;
         while (end < text.length() && Character.isJavaIdentifierPart(text.charAt(end))) end++;
+        String word = text.substring(start, offset).toLowerCase(Locale.ROOT);
         // Without the semicolon the next line would become part of this statement.
         boolean last = Mask.of(text).substring(end).lines().findFirst().orElse("").isBlank();
         Place place = new Place(sources, file, text.substring(0, start) + MARKER, last ? ";" : "", text.substring(end));
-        Map<String, Object> out = place.analyze(here -> here == null ? null : here.names());
+        Map<String, Object> out = place.analyze(here -> here == null ? null : here.names(word));
         // In places such as "return x" the semicolon helps, in "foo(x" it may hurt.
         if (out == null && last) {
             out = new Place(sources, file, text.substring(0, start) + MARKER, "", text.substring(end))
-                .analyze(here -> here == null ? null : here.names());
+                .analyze(here -> here == null ? null : here.names(word));
         }
         if (out == null) out = new LinkedHashMap<>(Map.of("context", "none", "items", List.of()));
         out.put("start", start);
@@ -265,6 +268,11 @@ final class Completer {
         private final TreePath path;
         private final List<CompilationUnitTree> units;
         private final Scope scope;
+        /** What the names have to contain, in lower case. */
+        private String word = "";
+        /** The classes the sources declare. */
+        private final Set<Element> sources = new HashSet<>();
+        private final Map<String, String> texts = new HashMap<>();
         /** By name, and for methods the types of the parameters: the nearest wins. */
         private final Map<String, Map<String, Object>> items = new LinkedHashMap<>();
 
@@ -274,6 +282,9 @@ final class Completer {
             this.path = path;
             this.units = units;
             this.scope = trees.getScope(path);
+            for (CompilationUnitTree unit : units) {
+                for (Tree tree : unit.getTypeDecls()) sources.add(trees.getElement(new TreePath(new TreePath(unit), tree)));
+            }
         }
 
         private Tree parent() {
@@ -282,7 +293,8 @@ final class Completer {
             return p.getLeaf();
         }
 
-        Map<String, Object> names() {
+        Map<String, Object> names(String word) {
+            this.word = word;
             String context = switch (path.getLeaf()) {
                 case MemberSelectTree select -> {
                     selected(select.getExpression(), false);
@@ -350,7 +362,7 @@ final class Completer {
             if (type instanceof ArrayType) type = task.getElements().getTypeElement("java.lang.Object").asType();
             if (!(type instanceof DeclaredType declared)) return;
             for (Element member : task.getElements().getAllMembers((TypeElement) declared.asElement())) {
-                if (!wanted.test(member) || !trees.isAccessible(scope, member, declared)) continue;
+                if (!fits(member.getSimpleName().toString()) || !wanted.test(member) || !trees.isAccessible(scope, member, declared)) continue;
                 add(member, declared, distance(declared, member.getEnclosingElement()));
             }
         }
@@ -396,6 +408,7 @@ final class Completer {
                             boolean onlyStatic = isStatic;
                             int far = depth++;
                             for (Element member : task.getElements().getAllMembers(type)) {
+                                if (!fits(member.getSimpleName().toString())) continue;
                                 if (onlyStatic && !(member instanceof TypeElement) && !member.getModifiers().contains(Modifier.STATIC)) continue;
                                 if (!trees.isAccessible(scope, member, (DeclaredType) type.asType())) continue;
                                 add(member, (DeclaredType) type.asType(), far + 1 + distance((DeclaredType) type.asType(), member.getEnclosingElement()));
@@ -537,6 +550,10 @@ if (!typeOnly) return inCode ? "expression" : "body";
 
         // ---- items ----
 
+        private boolean fits(String name) {
+            return word.isEmpty() || name.toLowerCase(Locale.ROOT).contains(word);
+        }
+
         private Map<String, Object> add(String name, String kind, int distance) {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("name", name);
@@ -548,7 +565,7 @@ if (!typeOnly) return inCode ? "expression" : "body";
 
         private void add(Element e, DeclaredType type, int distance) {
             String name = e.getSimpleName().toString();
-            if (e.getKind() == ElementKind.CONSTRUCTOR || name.isEmpty() || name.contains(MARKER)) return;
+            if (e.getKind() == ElementKind.CONSTRUCTOR || !fits(name) || name.isEmpty() || name.contains(MARKER)) return;
             if (e.getKind() == ElementKind.STATIC_INIT || e.getKind() == ElementKind.INSTANCE_INIT) return;
             String key = name;
             if (e instanceof ExecutableElement m) {
@@ -574,7 +591,7 @@ if (!typeOnly) return inCode ? "expression" : "body";
                     Map<String, Object> parameter = new LinkedHashMap<>();
                     String name = m.getParameters().get(i).getSimpleName().toString();
                     // The JDK's classes do not all tell the names.
-                    parameter.put("name", name.matches("arg\\d+") ? null : name);
+                    parameter.put("name", name.startsWith("arg") && name.length() > 3 && Character.isDigit(name.charAt(3)) ? null : name);
                     String t = text(type.getParameterTypes().get(i));
                     boolean open = m.isVarArgs() && i == m.getParameters().size() - 1 && t.endsWith("[]");
                     parameter.put("type", open ? t.substring(0, t.length() - 2) + "..." : t);
@@ -586,10 +603,16 @@ if (!typeOnly) return inCode ? "expression" : "body";
             }
             if (owner instanceof TypeElement t) item.put("owner", t.getSimpleName().toString());
             if (task.getElements().isDeprecated(e)) item.put("deprecated", true);
-            TreePath declared = trees.getPath(e);
+            // Only the project's own classes have a source to look into.
+            TreePath declared = sources.contains(outermost(e)) ? trees.getPath(e) : null;
             String doc = declared == null ? null : trees.getDocComment(declared);
             if (doc != null) item.put("doc", doc.strip());
             return item;
+        }
+
+        private static Element outermost(Element e) {
+            while (e.getEnclosingElement() != null && !(e.getEnclosingElement() instanceof PackageElement)) e = e.getEnclosingElement();
+            return e;
         }
 
         private static String kind(Element e) {
@@ -610,10 +633,16 @@ if (!typeOnly) return inCode ? "expression" : "body";
         }
 
         /** A type as one would write it: "Map<String,Integer>". */
-        private static String text(TypeMirror type) {
-            return type.toString().replaceAll("@[\\w.]+(\\([^)]*\\))?\\s*", "").replaceAll("\\b(?:[a-z_][\\w$]*\\.)+(?=\\p{Lu})", "")
-                .replaceAll("capture#\\d+ of ", "");
+        private String text(TypeMirror type) {
+            return texts.computeIfAbsent(type.toString(), full -> {
+                String text = full.indexOf('@') < 0 ? full : ANNOTATION.matcher(full).replaceAll("");
+                return CAPTURE.matcher(PACKAGE.matcher(text).replaceAll("")).replaceAll("");
+            });
         }
+
+        private static final Pattern ANNOTATION = Pattern.compile("@[\\w.]+(\\([^)]*\\))?\\s*");
+        private static final Pattern PACKAGE = Pattern.compile("\\b(?:[a-z_][\\w$]*\\.)+(?=\\p{Lu})");
+        private static final Pattern CAPTURE = Pattern.compile("capture#\\d+ of ");
     }
 
     // ---- helpers -----------------------------------------------------------
