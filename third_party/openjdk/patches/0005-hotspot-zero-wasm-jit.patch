@@ -5,6 +5,7 @@ the places where the interpreter enters it, what it keeps in each method, and
 its flags. Also calls native functions that take words only without libffi,
 which goes through JavaScript.
 
+diff --git a/src/hotspot/cpu/zero/globals_zero.hpp b/src/hotspot/cpu/zero/globals_zero.hpp
 --- a/src/hotspot/cpu/zero/globals_zero.hpp
 +++ b/src/hotspot/cpu/zero/globals_zero.hpp
 @@ -86,6 +86,21 @@
@@ -29,6 +30,7 @@ which goes through JavaScript.
    product(bool, DecodeErrorContext, false, DIAGNOSTIC,                      \
            "Try to decode the architecture-specific context for better "     \
            "diagnostics")
+diff --git a/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp b/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
 --- a/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
 +++ b/src/hotspot/cpu/zero/zeroInterpreter_zero.cpp
 @@ -49,6 +49,9 @@
@@ -107,6 +109,7 @@ which goes through JavaScript.
  
    // Change the thread state back to _thread_in_Java and ensure it
    // is seen by the GC thread.
+diff --git a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
 --- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
 +++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.cpp
 @@ -63,6 +63,7 @@
@@ -133,6 +136,7 @@ which goes through JavaScript.
      }
  
  /*
+diff --git a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
 --- a/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
 +++ b/src/hotspot/share/interpreter/zero/bytecodeInterpreter.hpp
 @@ -79,6 +79,7 @@
@@ -143,6 +147,7 @@ which goes through JavaScript.
  
  public:
      enum messages {
+diff --git a/src/hotspot/share/oops/method.cpp b/src/hotspot/share/oops/method.cpp
 --- a/src/hotspot/share/oops/method.cpp
 +++ b/src/hotspot/share/oops/method.cpp
 @@ -83,6 +83,9 @@
@@ -187,6 +192,7 @@ which goes through JavaScript.
    if (method_data()) {
      method_data()->release_C_heap_structures();
  
+diff --git a/src/hotspot/share/oops/method.hpp b/src/hotspot/share/oops/method.hpp
 --- a/src/hotspot/share/oops/method.hpp
 +++ b/src/hotspot/share/oops/method.hpp
 @@ -101,6 +101,21 @@
