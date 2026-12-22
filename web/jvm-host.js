@@ -12,13 +12,14 @@
   const WORK = "/work";
 
   // Bundle written by port/pack_jdk.py: "JDKB", u32 manifest length,
-  // manifest JSON of [path, offset, size], then the file data.
+  // manifest JSON of [path, offset, size], then the file data. The buffer may
+  // be shared; TextDecoder needs a copy then.
   function parseBundle(buffer) {
     const bytes = new Uint8Array(buffer);
     const magic = String.fromCharCode(...bytes.subarray(0, 4));
     if (magic !== "JDKB") throw new Error("not a JDK bundle");
     const length = new DataView(buffer).getUint32(4, true);
-    const manifest = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + length)));
+    const manifest = JSON.parse(new TextDecoder().decode(bytes.slice(8, 8 + length)));
     const base = 8 + length;
     return manifest.map(([path, offset, size]) => [path, bytes.subarray(base + offset, base + offset + size)]);
   }
@@ -83,6 +84,8 @@
   //   stdin(input)  called with { write(bytes), end() } to feed standard
   //                 input as it arrives; without it, standard input is empty
   //   stdout(bytes), stderr(bytes)  Uint8Array chunks
+  //   setup(Module, flush)  called before main, to add to the filesystem;
+  //                 flush() hands on output that is still buffered
   //   options    extra Module settings (wasm module, script URL, mounts)
   function runJava({ factory, jdk, args, cwd = WORK, workspace = [], env = {}, stdin, stdout, stderr, setup, options = {} }) {
     return new Promise((resolve, reject) => {
@@ -101,7 +104,7 @@
           FS.chmod(Module.thisProgram, 0o755);
           mkdirp(FS, WORK);
           writeTree(FS, WORK, workspace);
-          if (setup) setup(Module);
+          if (setup) setup(Module, () => { out.flush(); err.flush(); });
           mkdirp(FS, cwd);
           FS.chdir(cwd);
           mkdirp(FS, "/home/java");

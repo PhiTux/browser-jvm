@@ -17,3 +17,21 @@ js_test(
     ],
     entry_point = "smoke_test.js",
 )
+
+# One JVM that stays up: compile, create objects, call methods, inspect,
+# stop.
+js_test(
+    name = "session_test",
+    size = "large",
+    args = [
+        "$(rootpath //:site)",
+        "$(rootpath //session:session_jar)",
+    ],
+    data = [
+        "native_runtime.js",
+        "//:site",
+        "//session:session_jar",
+        "//web:session",
+    ],
+    entry_point = "session_test.js",
+)

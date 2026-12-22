@@ -5,6 +5,7 @@ module.exports = {
     "playground",
     "running-jars",
     "node",
+    "session",
     "limitations",
     "architecture",
     "building",

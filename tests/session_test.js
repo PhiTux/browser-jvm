@@ -1,0 +1,276 @@
+// The session API, end to end: what an IDE does with one JVM that stays up.
+//
+// usage: session_test.js <site dir> <session.jar>
+//        session_test.js --native <java home> <session.jar>   see native_runtime.js
+"use strict";
+
+const assert = require("assert/strict");
+const { JavaSession, loadNodeRuntime } = require("../web/session.js");
+
+const native = process.argv[2] === "--native";
+const [where, jar] = process.argv.slice(native ? 3 : 2);
+
+const SOURCES = {
+  "Konto.java": `import java.util.ArrayList;
+import java.util.List;
+
+public class Konto {
+    private static int anzahl = 0;
+    private final String inhaber;
+    private double stand;
+    private long nummer = 9007199254740993L;
+    private int[] zahlen = {1, 2, 3};
+    private List<String> buchungen = new ArrayList<>();
+    private Konto partner;
+
+    public Konto(String inhaber, double stand) {
+        this.inhaber = inhaber;
+        this.stand = stand;
+        anzahl++;
+    }
+
+    public void einzahlen(double betrag) {
+        if (betrag <= 0) {
+            throw new IllegalArgumentException("Betrag muss positiv sein");
+        }
+        stand += betrag;
+        buchungen.add("+" + betrag);
+        System.out.println("Eingezahlt für " + inhaber + ": " + betrag);
+    }
+
+    public double getStand() { return stand; }
+    public void setPartner(Konto partner) { this.partner = partner; }
+    public Konto getPartner() { return partner; }
+    public static int getAnzahl() { return anzahl; }
+    public int summe(int... werte) { int s = 0; for (int w : werte) s += w; return s; }
+    public long plus(long a) { return nummer + a; }
+    public char zeichen(char c) { return c; }
+    public String art(int x) { return "int"; }
+    public String art(String x) { return "String"; }
+    private int geheim() { return 42; }
+}
+`,
+  "Sparkonto.java": `public class Sparkonto extends Konto {
+    private double zins = 1.5;
+    public Sparkonto(String inhaber) { super(inhaber, 0); }
+}
+`,
+  "form/Form.java": `package form;
+public abstract class Form { public abstract double flaeche(); }
+`,
+  "Programm.java": `import java.nio.file.*;
+import java.util.Scanner;
+
+public class Programm {
+    public static void main(String[] args) {
+        System.out.print("Name? ");
+        System.out.println("Hallo " + new Scanner(System.in).nextLine() + args.length);
+    }
+    public static void endlos() { while (true) { } }
+    public static void schlafen() throws Exception { Thread.sleep(1000000); }
+    public static void hintergrund() { new Thread(() -> { while (true) { } }).start(); }
+    public static void ende() { System.exit(3); }
+    public static int tief(int n) { return tief(n + 1) + 1; }
+    public static void schreiben() throws Exception { Files.writeString(Path.of("daten.txt"), "Größe"); }
+    public static String lesen() throws Exception { return Files.readString(Path.of("daten.txt")); }
+}
+`,
+};
+
+const timings = [];
+async function timed(name, run) {
+  const start = performance.now();
+  const result = await run();
+  timings.push(`${name}: ${Math.round(performance.now() - start)} ms`);
+  return result;
+}
+
+const code = (expected) => (e) => {
+  assert.equal(e.code, expected, String(e.stack));
+  return true;
+};
+
+async function main() {
+  const runtime = native ? require("./native_runtime.js")(where, jar) : loadNodeRuntime(where, { jar });
+  let output = "";
+  const restarts = [];
+  const decoder = new TextDecoder();
+  const s = await timed("start", () => JavaSession.start({
+    runtime,
+    onOutput: (fd, bytes) => { output += decoder.decode(bytes); },
+    onRestart: ({ reason }) => restarts.push(reason),
+  }).catch((e) => {
+    console.error(output);
+    throw e;
+  }));
+  const said = async (text) => {
+    for (let i = 0; !output.includes(text); i++) {
+      if (i > 500) throw new Error(`no ${JSON.stringify(text)} in ${JSON.stringify(output)}`);
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  };
+
+  const tests = {
+    async "compile errors have a file and line"() {
+      const broken = await timed("first compile", () => s.compile({ "A.java": "class A {\n  int x = \"text\";\n  void f() { g(); }\n}\n" }));
+      assert.equal(broken.success, false);
+      assert.deepEqual(broken.diagnostics.map((d) => [d.kind, d.file, d.line, d.column]), [["error", "A.java", 2, 11], ["error", "A.java", 3, 14]]);
+      assert.match(broken.diagnostics[0].message, /incompatible types/);
+    },
+    async "compile and describe"() {
+      const { success, diagnostics, classFiles } = await timed("compile", () => s.compile(SOURCES));
+      assert.equal(success, true, JSON.stringify(diagnostics));
+      assert.deepEqual(Object.keys(classFiles), ["Konto", "Programm", "Sparkonto", "form.Form"]);
+      assert.equal(classFiles.Konto[0], 0xca);
+      const classes = await s.listClasses();
+      assert.deepEqual(classes.map((c) => [c.name, c.superclass]), [["Konto", "java.lang.Object"], ["Programm", "java.lang.Object"], ["Sparkonto", "Konto"], ["form.Form", "java.lang.Object"]]);
+      assert.deepEqual(classes[3].modifiers, ["public", "abstract"]);
+      const konto = await s.describeClass("Konto");
+      assert.deepEqual(konto.constructors.map((k) => [k.signature, k.parameters.map((p) => p.name)]), [["Konto(java.lang.String,double)", ["inhaber", "stand"]]]);
+      const method = (name) => konto.methods.find((m) => m.name === name);
+      assert.deepEqual(method("getAnzahl").modifiers, ["public", "static"]);
+      assert.deepEqual([method("summe").signature, method("summe").modifiers, method("summe").varArgs], ["summe(int[])", ["public"], true]);
+      assert.equal(konto.fields.find((f) => f.name === "buchungen").genericType, "java.util.List<java.lang.String>");
+      assert.ok((await s.describeClass("java.lang.Object")).methods.some((m) => m.name === "toString"));
+      await assert.rejects(s.describeClass("Gibtsnicht"), code("no-such-class"));
+    },
+    async "objects, calls and arguments"() {
+      const a = await timed("construct", () => s.construct("Konto", ["Ada", 100]));
+      assert.equal(a.type, "Konto");
+      output = "";
+      assert.deepEqual(await timed("invoke", () => s.invoke(a, "einzahlen", [50.5])), { type: "void" });
+      assert.equal(output, "Eingezahlt für Ada: 50.5\n");
+      assert.deepEqual(await s.invoke(a, "getStand"), { type: "double", value: 150.5 });
+      const b = await s.construct("Sparkonto", ["Grace"]);
+      await s.invoke(a, "setPartner", [b]);
+      assert.deepEqual(await s.invoke(a, "getPartner"), b);
+      assert.deepEqual(await s.invoke("Konto", "getAnzahl"), { type: "int", value: 2 });
+      assert.equal((await s.invoke(b, "geheim")).value, 42);
+      assert.equal((await s.invoke(a, "summe", [[1, 2, 3]])).value, 6);
+      assert.equal((await s.invoke(a, "plus", [2n])).value, "9007199254740995");
+      assert.equal((await s.invoke(a, "zeichen", ["ß"])).value, "ß");
+      assert.equal((await s.invoke(a, "art(java.lang.String)", ["x"])).value, "String");
+      assert.match((await s.invoke(a, "toString")).value, /^Konto@/);
+      await assert.rejects(s.invoke(a, "art", ["x"]), code("bad-argument"));
+      await assert.rejects(s.invoke(a, "summe", [["x"]]), code("bad-argument"));
+      await assert.rejects(s.invoke(a, "fehlt"), code("no-such-member"));
+      await assert.rejects(s.construct("form.Form"), code("bad-argument"));
+      await assert.rejects(s.invoke(a, "einzahlen", [-1]), (e) => {
+        code("exception")(e);
+        assert.equal(e.exception.type, "java.lang.IllegalArgumentException");
+        assert.equal(e.exception.message, "Betrag muss positiv sein");
+        assert.deepEqual(e.exception.frames, [{ class: "Konto", method: "einzahlen", file: "Konto.java", line: 21 }]);
+        assert.equal(e.exception.trace.trim(), "java.lang.IllegalArgumentException: Betrag muss positiv sein\n\tat Konto.einzahlen(Konto.java:21)");
+        return true;
+      });
+      s.a = a;
+      s.b = b;
+    },
+    async "inspect"() {
+      const { type, fields } = await timed("inspect", () => s.inspect(s.a));
+      const value = (name) => fields.find((f) => f.name === name).value;
+      assert.equal(type, "Konto");
+      assert.deepEqual(value("inhaber"), { type: "java.lang.String", value: "Ada" });
+      assert.deepEqual(fields.find((f) => f.name === "stand").modifiers, ["private"]);
+      assert.equal(value("stand").value, 150.5);
+      assert.equal(value("nummer").value, "9007199254740993");
+      assert.equal(value("partner").id, s.b.id);
+      assert.deepEqual((await s.inspect(value("zahlen"), { offset: 1, limit: 1 })).elements, [{ type: "int", value: 2 }]);
+      const list = await s.inspect(value("buchungen"));
+      assert.equal(list.fields.find((f) => f.name === "size").value.value, 1);
+      assert.ok((await s.inspect(s.b)).fields.some((f) => f.name === "stand" && f.declaringClass === "Konto"));
+      assert.deepEqual((await s.inspect("Konto")).fields.map((f) => [f.name, f.value.value]), [["anzahl", 2]]);
+      assert.equal(await s.release(s.a), true);
+      await assert.rejects(s.inspect(s.a), code("no-such-object"));
+    },
+    async "a failed compile keeps the objects, a good one drops them"() {
+      assert.equal((await s.compile({ "Konto.java": "class Konto {" })).success, false);
+      assert.equal((await s.invoke(s.b, "getStand")).value, 0);
+      await timed("compile again", () => s.compile(SOURCES));
+      await assert.rejects(s.invoke(s.b, "getStand"), code("no-such-object"));
+      assert.equal((await s.invoke("Konto", "getAnzahl")).value, 0);
+      await s.construct("Konto", ["x", 1]);
+      await s.reset();
+      assert.equal((await s.invoke("Konto", "getAnzahl")).value, 0);
+    },
+    async "standard input"() {
+      output = "";
+      const run = s.invoke("Programm", "main", [["a", "b"]]);
+      await said("Name? ");
+      await s.input("Jürgen\n");
+      await run;
+      assert.equal(output, "Name? Hallo Jürgen2\n");
+      const ended = s.invoke("Programm", "main", [[]]);
+      await s.endInput();
+      await assert.rejects(ended, (e) => e.exception.type === "java.util.NoSuchElementException");
+    },
+    async "files"() {
+      await s.invoke("Programm", "schreiben");
+      assert.equal(new TextDecoder().decode(await s.readFile("daten.txt")), "Größe");
+      await s.writeFile("daten.txt", "neu");
+      assert.equal((await s.invoke("Programm", "lesen")).value, "neu");
+      assert.deepEqual(Object.keys(await s.readFiles()), ["daten.txt"]);
+      await assert.rejects(s.readFile("../session/session.jar"), code("bad-argument"));
+    },
+    async "stop by interrupt keeps the objects"() {
+      const k = await s.construct("Konto", ["Ada", 7]);
+      const sleeping = assert.rejects(s.invoke("Programm", "schlafen"), code("stopped"));
+      await assert.rejects(s.invoke(k, "getStand"), code("busy"));
+      await assert.rejects(s.compile(SOURCES), code("busy"));
+      assert.equal((await s.inspect(k)).fields.length > 5, true);
+      assert.deepEqual(await timed("stop by interrupt", () => s.stop()), { restarted: false });
+      await sleeping;
+      assert.equal((await s.invoke(k, "getStand")).value, 7);
+      assert.deepEqual(restarts, []);
+    },
+    async "stop an endless loop"() {
+      const k = await s.construct("Konto", ["Ada", 7]);
+      const endless = assert.rejects(s.invoke("Programm", "endlos"), code("stopped"));
+      await new Promise((r) => setTimeout(r, 300));
+      assert.deepEqual(await timed("stop an endless loop", () => s.stop()), { restarted: true });
+      await endless;
+      assert.deepEqual(restarts.splice(0), ["stopped"]);
+      await assert.rejects(s.inspect(k), code("no-such-object"));
+      assert.equal((await s.invoke("Programm", "lesen")).value, "neu");
+    },
+    async "a thread left running does not outlive a reset"() {
+      await s.invoke("Programm", "hintergrund");
+      await s.reset();
+      assert.deepEqual(restarts.splice(0), ["threads"]);
+      assert.equal((await s.listClasses()).length, 4);
+    },
+    async "System.exit"() {
+      await assert.rejects(s.invoke("Programm", "ende"), (e) => code("exited")(e) && e.exitCode === 3);
+      assert.equal((await s.invoke("Konto", "getAnzahl")).value, 0);
+      assert.deepEqual(restarts.splice(0), ["exited"]);
+    },
+    async "endless recursion"() {
+      await assert.rejects(s.invoke("Programm", "tief", [0]), (e) => code("exception")(e) && e.exception.type === "java.lang.StackOverflowError");
+      assert.equal((await s.invoke("Konto", "getAnzahl")).value, 0);
+      assert.deepEqual(restarts.splice(0), []);
+    },
+    async "close"() {
+      s.close();
+      await assert.rejects(s.listClasses(), code("closed"));
+    },
+  };
+
+  let failed = 0;
+  for (const [name, test] of Object.entries(tests)) {
+    try {
+      await test();
+      console.log("ok      " + name);
+    } catch (e) {
+      failed++;
+      console.log("FAILED  " + name + "\n" + e.stack + "\noutput: " + JSON.stringify(output.slice(-2000)));
+      restarts.length = 0;
+    }
+  }
+  console.log(timings.join("\n"));
+  process.exit(failed ? 1 : 0);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

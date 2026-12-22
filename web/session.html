@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>browser-jvm: Session-Test</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.4 system-ui, sans-serif; }
+  body { margin: 0 auto; max-width: 75rem; padding: 1rem; }
+  h1 { font-size: 1.2rem; margin: 0 0 .3rem; }
+  h2 { font-size: 1rem; margin: 1rem 0 .3rem; }
+  main { display: grid; grid-template-columns: repeat(auto-fit, minmax(20rem, 1fr)); gap: 0 1.5rem; }
+  textarea, #output { box-sizing: border-box; width: 100%; font: 13px/1.45 ui-monospace, monospace; }
+  textarea { height: 24rem; }
+  #output { height: 14rem; overflow: auto; border: 1px solid #8888; padding: .5rem; margin: 0; white-space: pre-wrap; }
+  .error { color: #d33; }
+  .bar, .item { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0; }
+  .item { border: 1px solid #8888; border-radius: .4rem; padding: .4rem; }
+  table { border-collapse: collapse; }
+  td { border: 1px solid #8886; padding: .15rem .5rem; font: 13px ui-monospace, monospace; }
+</style>
+</head>
+<body>
+<h1>Session-Test: eine JVM, die aktiv bleibt</h1>
+<p id="status" role="status">Wird gestartet …</p>
+<main>
+  <section>
+    <h2>Quelltext</h2>
+    <textarea id="source" spellcheck="false" aria-label="Quelltext"></textarea>
+    <div class="bar">
+      <button id="compile" disabled>Übersetzen</button>
+      <button id="stop" disabled>Stopp</button>
+      <button id="reset" disabled>Zurücksetzen</button>
+    </div>
+    <h2>Klassen</h2>
+    <div id="classes"></div>
+  </section>
+  <section>
+    <h2>Objekte</h2>
+    <div id="objects"></div>
+    <h2>Inspektor</h2>
+    <div id="inspector">Bei einem Objekt auf „Inspizieren“ klicken.</div>
+    <h2>Ausgabe</h2>
+    <pre id="output" aria-live="polite"></pre>
+    <form id="input" class="bar">
+      <input id="line" placeholder="Eingabe für das Programm" aria-label="Eingabe für das Programm">
+      <button>Senden</button>
+    </form>
+  </section>
+</main>
+<script src="session.js"></script>
+<script src="session-page.js"></script>
+</body>
+</html>

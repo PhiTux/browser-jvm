@@ -3,6 +3,7 @@
     openjdk_host_jdk  a native JDK of the source, for the host
     openjdk_wasm_jdk  the JDK for wasm32-emscripten: launcher, java.wasm, jmods
     jlink_image       a runtime image of chosen modules, linked from jmods
+    java_module_jar   a jar of a Java module, compiled by the boot JDK
     emscripten_notices  the license notices of what emscripten links in
 
 Each OpenJDK build is one action. It runs port/build.sh, the same script
@@ -245,6 +246,37 @@ jlink_image = rule(
         "modules": attr.string_list(mandatory = True, doc = "Root modules; jlink adds what they require."),
         "options": attr.string_list(doc = "More jlink options."),
     },
+)
+
+def _java_module_jar_impl(ctx):
+    boot = ctx.toolchains[_BOOT_JDK].java_runtime
+    out = ctx.outputs.out
+    args = ctx.actions.args()
+    args.add_all(ctx.files.srcs)
+    ctx.actions.run_shell(
+        # A fixed date keeps the jar reproducible.
+        command = """set -e
+classes="$2.classes"
+"$1"/bin/javac -Xlint:all -Werror -d "$classes" "${@:3}"
+"$1"/bin/jar --create --date=2000-01-01T00:00:00Z --file "$2" -C "$classes" .
+rm -r "$classes"
+""",
+        arguments = [boot.java_home, out.path, args],
+        inputs = depset(ctx.files.srcs, transitive = [boot.files]),
+        outputs = [out],
+        mnemonic = "JavaModuleJar",
+        progress_message = "Compiling the Java module %{label}",
+    )
+    return [DefaultInfo(files = depset([out]))]
+
+java_module_jar = rule(
+    implementation = _java_module_jar_impl,
+    doc = "A jar of one Java module. The boot JDK, which has the wasm JDK's release, compiles it.",
+    attrs = {
+        "srcs": attr.label_list(mandatory = True, allow_files = [".java"]),
+        "out": attr.output(mandatory = True),
+    },
+    toolchains = [_BOOT_JDK],
 )
 
 def _emscripten_notices_impl(ctx):
