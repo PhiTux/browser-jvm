@@ -1,0 +1,5 @@
+/*
+ * JavaFX (port/javafx) shows its windows the same way. The JDK does not have
+ * that module: GensrcModuleInfo.gmk names it, which else drops this line.
+ */
+exports sun.awt.wasm to javafx.graphics;

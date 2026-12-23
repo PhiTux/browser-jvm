@@ -29,6 +29,7 @@ scripts/bazel run //:serve          # the website at http://localhost:8000/brows
 | Target | What it is |
 | :--- | :--- |
 | `//:host_jdk` | A native JDK of the same source. The wasm build runs its tools, and jlink only links modules of its own release. |
+| `//:javafx` | JavaFX for the wasm JDK: its modules, and a library that is linked into `java.wasm` |
 | `//:wasm_jdk` | The wasm JDK: `java.js`, `java.wasm` and a jmod for each module |
 | `//:jdk_image` | The runtime image the playground runs, linked by jlink |
 | `//:jdk_bundle` | That image's run-time files in one bundle, `jdk.bundle.gz` |
@@ -50,7 +51,7 @@ The rules live in `bazel/openjdk.bzl`. Each OpenJDK build is one action that run
     libfontconfig1-dev libx11-dev libxext-dev libxrender-dev libxrandr-dev libxtst-dev libxt-dev
   ```
 
-The first build compiles OpenJDK twice and takes a while. Bazel caches each step, so later builds redo only what changed. A change to the port rebuilds the whole wasm JDK. For quicker iteration on the port, run `port/build.sh` by hand against a build directory you keep. The script's header lists the variables it reads.
+The first build compiles OpenJDK twice and takes a while. Bazel caches each step, so later builds redo only what changed. A change to the port rebuilds the whole wasm JDK. For quicker iteration on the port, run `port/build.sh` by hand against a build directory you keep. `port/javafx/build.sh` builds JavaFX in the same way, and `port/build.sh` links it in if `JVM_PORT_LIBS` names its library. The scripts' headers list the variables they read.
 
 ## Deployment
 

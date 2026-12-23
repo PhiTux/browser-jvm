@@ -1,8 +1,8 @@
-// Shows the windows of Java programs (AWT and Swing) on a page. Each window
+// Shows the windows of Java programs (AWT, Swing and JavaFX) on a page. Each window
 // is a canvas with the pixels the JVM drew, and a frame around it that is
 // drawn here. What the user does with mouse and keyboard goes to the JVM.
 //
-// The other side is port/awt: sun.awt.wasm.WasmDisplay has the numbers of
+// The other side is port/awt and port/javafx: sun.awt.wasm.WasmDisplay has the numbers of
 // the commands and events. See docs/windows.md.
 //
 //   const windows = new JavaWindows();        // or: ({ container, onChange })
@@ -15,7 +15,7 @@
 
   const CREATE = 1, BOUNDS = 2, SHOW = 3, TITLE = 4, DISPOSE = 5, FRONT = 6, BACK = 7, ACTIVE = 8, STATE = 9,
     RESIZABLE = 10, LIMITS = 11, ON_TOP = 12, CURSOR = 13, BEEP = 14, CLIPBOARD = 15, OPACITY = 16, BLOCKED = 17;
-  const MOUSE = 1, WHEEL = 2, KEY = 3, TYPED = 4, CLOSE = 5, RESHAPE = 6, SET_STATE = 7, SCREEN = 8, PASTE = 9, FRAME = 10;
+  const MOUSE = 1, WHEEL = 2, KEY = 3, TYPED = 4, CLOSE = 5, RESHAPE = 6, SET_STATE = 7, SCREEN = 8, PASTE = 9, FRAME = 10, LOST = 11;
 
   // java.awt.event.MouseEvent, KeyEvent and InputEvent
   const PRESSED = 501, RELEASED = 502, MOVED = 503, ENTERED = 504, EXITED = 505, DRAGGED = 506;
@@ -28,7 +28,7 @@
   const TITLE_HEIGHT = 28, BORDER = 4;
 
   const CURSORS = ["default", "crosshair", "text", "wait", "sw-resize", "se-resize", "nw-resize", "ne-resize",
-    "n-resize", "s-resize", "w-resize", "e-resize", "pointer", "move"];
+    "n-resize", "s-resize", "w-resize", "e-resize", "pointer", "move", "grab", "grabbing"];
 
   const VK = {
     Enter: 10, Backspace: 8, Tab: 9, Shift: 16, Control: 17, Alt: 18, AltGraph: 65406, Pause: 19, CapsLock: 20,
@@ -80,6 +80,7 @@
 .java-window { position: absolute; pointer-events: auto; box-shadow: 0 4px 18px #0006; touch-action: none; user-select: none; -webkit-user-select: none; font: 13px system-ui, sans-serif; }
 .java-window[hidden] { display: none; }
 .java-window canvas { position: absolute; left: 0; top: 0; display: block; }
+.java-window.bare { box-shadow: none; }
 .java-window.framed { border-radius: 7px 7px 3px 3px; overflow: hidden; background: #eee; }
 .java-frame { position: absolute; inset: 0; box-sizing: border-box; border: ${BORDER}px solid #8a93a0; border-top-width: ${TITLE_HEIGHT}px; border-radius: inherit; pointer-events: none; }
 .java-title { position: absolute; left: 0; right: 0; top: 0; height: ${TITLE_HEIGHT}px; display: flex; align-items: center; gap: 2px; padding: 0 4px 0 10px; box-sizing: border-box; background: #8a93a0; color: #fff; cursor: default; }
@@ -160,7 +161,7 @@
     _command({ op, window: id, a, b, c, d, text }) {
       if (op === CREATE) return this._create(id, a, b);
       if (op === CURSOR) {
-        this._cursor = CURSORS[a] || "default";
+        this._cursor = a < 0 ? "none" : CURSORS[a] || "default";
         for (const w of this._windows.values()) w.canvas.style.cursor = this._cursor;
         return;
       }
@@ -231,7 +232,8 @@
       w.canvas = element("canvas", "", root);
       w.canvas.width = w.canvas.height = 1;
       w.canvas.style.cursor = this._cursor;
-      if (kind) this._frame(w, kind);
+      if (kind === 3) root.classList.add("bare");
+      else if (kind) this._frame(w, kind);
       this._mouse(w);
       this._windows.set(id, w);
       this._order.push(w);
@@ -297,6 +299,9 @@
         if (this._active === w) this._active = null;
         return;
       }
+      // A toolkit deactivates its own windows, but not the other one's.
+      const before = this._active;
+      if (before && before !== w) this._event([LOST, before.id]);
       this._active = w;
       // Takes the keyboard, unless the user is writing elsewhere on the page.
       const on = document.activeElement;

@@ -44,11 +44,29 @@ js_test(
         "$(rootpath //session:session_jar)",
     ],
     data = [
+        "page.js",
         "//:site",
         "//session:session_jar",
         "//web:session",
     ],
     entry_point = "windows_test.js",
+)
+
+# JavaFX programs, one after the other in one JVM.
+js_test(
+    name = "javafx_test",
+    size = "large",
+    args = [
+        "$(rootpath //:site)",
+        "$(rootpath //session:session_jar)",
+    ],
+    data = [
+        "page.js",
+        "//:site",
+        "//session:session_jar",
+        "//web:session",
+    ],
+    entry_point = "javafx_test.js",
 )
 
 # One JVM that stays up: compile, create objects, call methods, inspect,

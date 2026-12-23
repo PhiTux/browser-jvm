@@ -3,13 +3,22 @@ load("@rules_python//python:defs.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["build.sh"])
+exports_files([
+    "build.sh",
+    "javafx/build.sh",
+])
 
 # What OpenJDK's build reads from the port: shims, headers, the dlfcn
 # table generator, AWT for the page, the JIT.
 filegroup(
     name = "srcs",
     srcs = glob(["awt/**", "include/**", "jit/**", "shim/**"]) + ["gen_dlfcn.py"],
+)
+
+# What JavaFX's build reads from the port.
+filegroup(
+    name = "javafx_srcs",
+    srcs = glob(["javafx/**"]) + ["awt/java.desktop/emscripten/classes/sun/awt/wasm/WasmDisplay.java"],
 )
 
 py_binary(

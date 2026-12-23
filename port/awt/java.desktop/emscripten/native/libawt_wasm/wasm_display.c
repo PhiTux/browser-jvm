@@ -4,7 +4,7 @@
  * LICENSE file that accompanies this code.
  */
 
-// The native half of sun.awt.wasm.WasmDisplay: carries windows' pixels and
+// The native half of sun.awt.wasm.WasmDisplay, which JavaFX uses too: carries windows' pixels and
 // commands to the host, and the user's input back.
 //
 // The host is the object Module.awt on the main runtime thread, which
@@ -15,7 +15,8 @@
 //                                               pixels, RGBA, of which the
 //                                               rectangle x, y, w, h changed
 // It calls awt_text and awt_event for input, and awt_presented once it can
-// take a window's next pixels. Without Module.awt, AWT is headless.
+// take a window's next pixels. Without Module.awt, AWT is headless and
+// JavaFX does not start.
 #include <errno.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -45,15 +46,21 @@ typedef struct Event {
     int length;
 } Event;
 
+// One for AWT and one for JavaFX, each read by one thread.
+typedef struct Queue {
+    pthread_cond_t arrived;
+    Event *first, *last;
+    int used;  // somebody reads it
+    int woken; // by wake()
+    // The text of the event nextEvent returned last. The reading thread only.
+    uint16_t* text;
+    int textLength;
+} Queue;
+
 static pthread_mutex_t queueLock = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t arrived = PTHREAD_COND_INITIALIZER;
-static Event *first, *last;
+static Queue queues[2] = {{.arrived = PTHREAD_COND_INITIALIZER}, {.arrived = PTHREAD_COND_INITIALIZER}};
 static uint16_t* newText; // for the next event; the host's thread only
 static int newTextLength;
-
-// The text of the event nextEvent returned last. The toolkit thread only.
-static uint16_t* text;
-static int textLength;
 
 // Room for so many UTF-16 units, the text of the next event.
 EMSCRIPTEN_KEEPALIVE uint16_t* awt_text(int length) {
@@ -62,30 +69,43 @@ EMSCRIPTEN_KEEPALIVE uint16_t* awt_text(int length) {
     return newText = malloc(length * sizeof(uint16_t) + 1);
 }
 
+static void add(Queue* q, const int* data) {
+    if (data[0] == sun_awt_wasm_WasmDisplay_MOUSE && q->last && q->last->data[0] == data[0]
+        && q->last->data[1] == data[1] && (data[2] == 503 || data[2] == 506) && q->last->data[2] == data[2]
+        && q->last->data[6] == data[6]) {
+        // A move that nobody has seen yet: only the latest matters.
+        memcpy(q->last->data, data, EVENT_LENGTH * sizeof *data);
+    } else {
+        Event* event = calloc(1, sizeof(Event));
+        memcpy(event->data, data, EVENT_LENGTH * sizeof *data);
+        if (newText) {
+            event->text = malloc(newTextLength * sizeof(uint16_t) + 1);
+            memcpy(event->text, newText, newTextLength * sizeof(uint16_t));
+            event->length = newTextLength;
+        }
+        if (q->last) q->last->next = event;
+        else q->first = event;
+        q->last = event;
+    }
+    pthread_cond_signal(&q->arrived);
+}
+
 EMSCRIPTEN_KEEPALIVE void awt_event(int type, int window, int a, int b, int c, int d, int e, int f, int g) {
     int data[EVENT_LENGTH] = {type, window, a, b, c, d, e, f, g};
     pthread_mutex_lock(&queueLock);
-    if (type == sun_awt_wasm_WasmDisplay_MOUSE && last && last->data[0] == type && last->data[1] == window
-        && (a == 503 || a == 506) && last->data[2] == a && last->data[6] == e) {
-        // A move that nobody has seen yet: only the latest matters.
-        memcpy(last->data, data, sizeof data);
-    } else {
-        Event* event = calloc(1, sizeof(Event));
-        memcpy(event->data, data, sizeof data);
-        event->text = newText;
-        event->length = newTextLength;
-        newText = NULL;
-        newTextLength = 0;
-        if (last) last->next = event;
-        else first = event;
-        last = event;
+    for (int i = 0; i < 2; i++) {
+        // What is for no window in particular is for both, if they have started.
+        if (window ? i == (window > sun_awt_wasm_WasmDisplay_JAVAFX_WINDOWS) : queues[i].used) add(&queues[i], data);
     }
-    pthread_cond_signal(&arrived);
     pthread_mutex_unlock(&queueLock);
+    free(newText);
+    newText = NULL;
+    newTextLength = 0;
 }
 
 JNIEXPORT jboolean JNICALL
-Java_sun_awt_wasm_WasmDisplay_nextEvent(JNIEnv* env, jclass cls, jintArray into, jint millis) {
+Java_sun_awt_wasm_WasmDisplay_nextEvent(JNIEnv* env, jclass cls, jint toolkit, jintArray into, jint millis) {
+    Queue* q = &queues[toolkit];
     struct timespec until;
     clock_gettime(CLOCK_REALTIME, &until);
     until.tv_nsec += (millis % 1000) * 1000000L;
@@ -93,23 +113,33 @@ Java_sun_awt_wasm_WasmDisplay_nextEvent(JNIEnv* env, jclass cls, jintArray into,
     until.tv_nsec %= 1000000000L;
 
     pthread_mutex_lock(&queueLock);
-    while (!first && pthread_cond_timedwait(&arrived, &queueLock, &until) != ETIMEDOUT) { }
-    Event* event = first;
-    if (event && !(first = event->next)) last = NULL;
+    q->used = 1;
+    while (!q->first && !q->woken && millis && pthread_cond_timedwait(&q->arrived, &queueLock, &until) != ETIMEDOUT) { }
+    q->woken = 0;
+    Event* event = q->first;
+    if (event && !(q->first = event->next)) q->last = NULL;
     pthread_mutex_unlock(&queueLock);
 
     if (!event) return JNI_FALSE;
-    free(text);
-    text = event->text;
-    textLength = event->length;
+    free(q->text);
+    q->text = event->text;
+    q->textLength = event->length;
     (*env)->SetIntArrayRegion(env, into, 0, EVENT_LENGTH, event->data);
     free(event);
     return JNI_TRUE;
 }
 
-JNIEXPORT jstring JNICALL Java_sun_awt_wasm_WasmDisplay_eventText(JNIEnv* env, jclass cls) {
+JNIEXPORT void JNICALL Java_sun_awt_wasm_WasmDisplay_wake(JNIEnv* env, jclass cls, jint toolkit) {
+    pthread_mutex_lock(&queueLock);
+    queues[toolkit].woken = 1;
+    pthread_cond_signal(&queues[toolkit].arrived);
+    pthread_mutex_unlock(&queueLock);
+}
+
+JNIEXPORT jstring JNICALL Java_sun_awt_wasm_WasmDisplay_eventText(JNIEnv* env, jclass cls, jint toolkit) {
     static const jchar empty;
-    return (*env)->NewString(env, text ? text : &empty, textLength);
+    Queue* q = &queues[toolkit];
+    return (*env)->NewString(env, q->text ? q->text : &empty, q->textLength);
 }
 
 // ---- commands ----

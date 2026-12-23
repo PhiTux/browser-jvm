@@ -113,7 +113,65 @@ public class Fenster extends JFrame {
     }
 }
 `;
-const EXAMPLES = { Konto: KONTO, Fenster: FENSTER };
+const JAVAFX = `import javafx.animation.AnimationTimer;
+import javafx.application.Application;
+import javafx.scene.Scene;
+import javafx.scene.canvas.*;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.stage.Stage;
+
+public class Baelle extends Application {
+    private final double[] x = new double[20], y = new double[20], vx = new double[20], vy = new double[20];
+    private final Canvas canvas = new Canvas(480, 300);
+    private final Slider tempo = new Slider(0, 5, 1);
+    private final ColorPicker farbe = new ColorPicker(Color.TOMATO);
+
+    @Override
+    public void start(Stage stage) {
+        for (int i = 0; i < x.length; i++) {
+            x[i] = Math.random() * 460;
+            y[i] = Math.random() * 280;
+            vx[i] = Math.random() * 4 - 2;
+            vy[i] = Math.random() * 4 - 2;
+        }
+        Button info = new Button("Info");
+        info.setOnAction(e -> new Alert(Alert.AlertType.INFORMATION, x.length + " Bälle").showAndWait());
+        HBox oben = new HBox(10, new Label("Tempo:"), tempo, farbe, info);
+        oben.setStyle("-fx-padding: 10; -fx-alignment: center-left");
+        stage.setScene(new Scene(new BorderPane(canvas, oben, null, null, null)));
+        stage.setTitle("Bälle");
+        stage.show();
+        new AnimationTimer() {
+            @Override
+            public void handle(long now) {
+                bewegen();
+            }
+        }.start();
+    }
+
+    private void bewegen() {
+        GraphicsContext g = canvas.getGraphicsContext2D();
+        g.setFill(Color.WHITE);
+        g.fillRect(0, 0, 480, 300);
+        g.setFill(farbe.getValue());
+        for (int i = 0; i < x.length; i++) {
+            x[i] += vx[i] * tempo.getValue();
+            y[i] += vy[i] * tempo.getValue();
+            if (x[i] < 0 || x[i] > 460) vx[i] = x[i] < 0 ? Math.abs(vx[i]) : -Math.abs(vx[i]);
+            if (y[i] < 0 || y[i] > 280) vy[i] = y[i] < 0 ? Math.abs(vy[i]) : -Math.abs(vy[i]);
+            g.fillOval(x[i], y[i], 20, 20);
+        }
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
+`;
+
+const EXAMPLES = { Konto: KONTO, Fenster: FENSTER, JavaFX: JAVAFX };
 
 const $ = (id) => document.getElementById(id);
 const decoders = { 1: new TextDecoder(), 2: new TextDecoder() };
@@ -164,8 +222,8 @@ function button(member, run) {
   const parameters = member.parameters.map((p) => `${p.genericType} ${p.name}`).join(", ");
   return element("button", `${member.name}(${parameters})`, {
     onclick() {
-      let args = [];
-      if (parameters) {
+      let args = member.signature === "main(java.lang.String[])" ? [[]] : [];
+      if (parameters && !args.length) {
         const text = prompt(`${parameters}\n\nMit Komma getrennt, Text in "…", Objekte mit ihrem Namen:`);
         if (text === null) return;
         try {

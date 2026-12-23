@@ -25,33 +25,34 @@ diff --git a/make/StaticLibs.gmk b/make/StaticLibs.gmk
 index ca7459093..41ab84ade 100644
 --- a/make/StaticLibs.gmk
 +++ b/make/StaticLibs.gmk
-@@ -100,6 +100,25 @@ EXTERNAL_LIBS := $(strip $(shell $(CAT) $(LIB_FLAGS_FILES) | \
+@@ -100,6 +100,26 @@ EXTERNAL_LIBS := $(strip $(shell $(CAT) $(LIB_FLAGS_FILES) | \
  
  ifeq ($(call isTargetOs, macosx), true)
    STATIC_LIBS := $(addprefix -force_load$(SPACE), $(STATIC_LIB_FILES))
 +else ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
 +  # wasm has no dynamic symbol table: JNI lookups by name go through a
 +  # generated dlsym table over every static library. JVM_PORT_DIR holds the
-+  # generator and the shims for Linux calls Emscripten lacks.
++  # generator and the shims for Linux calls Emscripten lacks. JVM_PORT_LIBS
++  # names further static libraries with JNI functions.
 +  STATIC_DLFCN_SRC := $(STATIC_LAUNCHER_OUTPUT_DIR)/emscripten/static_dlfcn.c
 +  STATIC_SHIM_OBJS := $(patsubst $(JVM_PORT_DIR)/shim/%.c, \
 +      $(STATIC_LAUNCHER_OUTPUT_DIR)/emscripten/shim/%.o, \
 +      $(wildcard $(JVM_PORT_DIR)/shim/*.c))
 +  STATIC_PORT_OBJS := $(STATIC_LAUNCHER_OUTPUT_DIR)/emscripten/static_dlfcn.o $(STATIC_SHIM_OBJS)
-+  $(STATIC_DLFCN_SRC): $(STATIC_LIB_FILES) $(STATIC_SHIM_OBJS) $(JVM_PORT_DIR)/gen_dlfcn.py
++  $(STATIC_DLFCN_SRC): $(STATIC_LIB_FILES) $(JVM_PORT_LIBS) $(STATIC_SHIM_OBJS) $(JVM_PORT_DIR)/gen_dlfcn.py
 +	$(call MakeDir, $(@D))
-+	$(EMSDK_PYTHON) $(JVM_PORT_DIR)/gen_dlfcn.py $@ $(STATIC_LIB_FILES) $(STATIC_SHIM_OBJS)
++	$(EMSDK_PYTHON) $(JVM_PORT_DIR)/gen_dlfcn.py $@ $(STATIC_LIB_FILES) $(JVM_PORT_LIBS) $(STATIC_SHIM_OBJS)
 +  $(STATIC_LAUNCHER_OUTPUT_DIR)/emscripten/static_dlfcn.o: $(STATIC_DLFCN_SRC)
 +	$(CC) $(SYSROOT_CFLAGS) -pthread -O2 -c -o $@ $<
 +  $(STATIC_LAUNCHER_OUTPUT_DIR)/emscripten/shim/%.o: $(JVM_PORT_DIR)/shim/%.c
 +	$(call MakeDir, $(@D))
 +	$(CC) $(SYSROOT_CFLAGS) -pthread -O2 -isystem $(JVM_PORT_DIR)/include -c -o $@ $<
-+  STATIC_LIBS := -Wl,--whole-archive $(STATIC_LIB_FILES) -Wl,--no-whole-archive \
++  STATIC_LIBS := -Wl,--whole-archive $(STATIC_LIB_FILES) $(JVM_PORT_LIBS) -Wl,--no-whole-archive \
 +      $(STATIC_PORT_OBJS) $(JVM_PORT_LDFLAGS)
  else ifeq ($(call isTargetOs, linux), true)
    STATIC_LIBS := -Wl,--export-dynamic -Wl,--whole-archive $(STATIC_LIB_FILES) -Wl,--no-whole-archive
  else ifeq ($(call isTargetOs, windows), true)
-@@ -142,7 +161,7 @@ $(eval $(call SetupBuildLauncher, java, \
+@@ -142,7 +162,7 @@ $(eval $(call SetupBuildLauncher, java, \
      OBJECT_DIR := $(STATIC_LAUNCHER_OUTPUT_DIR), \
  ))
  
@@ -60,7 +61,7 @@ index ca7459093..41ab84ade 100644
  ifeq ($(call isTargetOs, aix), true)
    $(java): $(STATIC_LIB_EXPORT_FILES)
  endif
-@@ -240,7 +259,8 @@ TARGETS += $(copy-from-jdk-image)
+@@ -240,7 +260,8 @@ TARGETS += $(copy-from-jdk-image)
  $(copy-from-jdk-image): | static-jdk-info
  
  $(eval $(call SetupCopyFiles, copy-static-launchers, \
@@ -230,6 +231,17 @@ index 1ec7bef6f..553b1bc92 100644
  # jpackage is only on windows, macosx, and linux
  ifeq ($(call isTargetOs, windows macosx linux), false)
    MODULES_FILTER += jdk.jpackage
+diff --git a/make/conf/module-loader-map.conf b/make/conf/module-loader-map.conf
+--- a/make/conf/module-loader-map.conf
++++ b/make/conf/module-loader-map.conf
+@@ -97,6 +97,7 @@
+     java.rmi \
+     java.security.jgss \
+     java.smartcardio \
++    javafx.graphics \
+     jdk.accessibility \
+     jdk.attach \
+     jdk.compiler \
 diff --git a/make/modules/java.base/Lib.gmk b/make/modules/java.base/Lib.gmk
 index 41da22f8c..cf48f8672 100644
 --- a/make/modules/java.base/Lib.gmk

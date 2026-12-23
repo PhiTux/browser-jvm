@@ -69,7 +69,7 @@ node port/run-node.js bazel-bin/site java Hello
 - [Running jars](docs/running-jars.md)
 - [Running under Node](docs/node.md)
 - [A JVM that stays up](docs/session.md), for an IDE
-- [Windows: AWT and Swing](docs/windows.md)
+- [Windows: AWT, Swing and JavaFX](docs/windows.md)
 - [Compiled code](docs/jit.md)
 - [Limitations](docs/limitations.md)
 - [How it works](docs/architecture.md)
@@ -79,4 +79,4 @@ node port/run-node.js bazel-bin/site java Hello
 
 GPLv2 with the Classpath Exception, the same terms as OpenJDK: this repository patches OpenJDK, and the `java.wasm` it builds links the shims into HotSpot. [LICENSE](LICENSE) is OpenJDK's license file, copied verbatim.
 
-The site ships the license notices of everything in `java.wasm` (OpenJDK's per-module notices, Emscripten, musl and libffi) under `/playground/legal/`.
+The site ships the license notices of everything in `java.wasm` (OpenJDK's per-module notices, JavaFX, Emscripten, musl and libffi) under `/playground/legal/`.

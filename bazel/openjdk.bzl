@@ -1,6 +1,7 @@
 """Rules that build OpenJDK with its own configure and make, and link images.
 
     openjdk_host_jdk  a native JDK of the source, for the host
+    openjfx           JavaFX for the wasm JDK: jmods, and a library to link in
     openjdk_wasm_jdk  the JDK for wasm32-emscripten: launcher, java.wasm, jmods
     jlink_image       a runtime image of chosen modules, linked from jmods
     java_module_jar   a jar of a Java module, compiled by the boot JDK
@@ -28,6 +29,14 @@ WasmJdkInfo = provider(
         "launcher": "File: java.js, the emscripten module factory (createJava).",
         "wasm": "File: java.wasm, the launcher, the VM and the native libraries.",
         "jmods": "Directory: a jmod for each module.",
+    },
+)
+
+OpenJfxInfo = provider(
+    doc = "JavaFX built for the wasm JDK.",
+    fields = {
+        "jmods": "Directory: a jmod for each module.",
+        "library": "File: a static library of the native methods.",
     },
 )
 
@@ -85,7 +94,7 @@ def _openjdk_action(ctx, *, mode, outputs, out_env, extra_inputs = [], extra_too
         executable = ctx.executable._openjdk_sh,
         env = env,
         inputs = depset(
-            [configure, ctx.file._build_script, autoconf] + extra_inputs,
+            [configure, ctx.file._build_script, ctx.file._emscripten_sh, autoconf] + extra_inputs,
             transitive = [
                 ctx.attr._openjdk_src[DefaultInfo].files,
                 ctx.attr._port[DefaultInfo].files,
@@ -114,6 +123,7 @@ _COMMON_ATTRS = {
     "_autoconf": attr.label(default = "//third_party/autoconf", cfg = "exec"),
     "_build_script": attr.label(default = "//port:build.sh", allow_single_file = True),
     "_configure": attr.label(default = "@openjdk_src//:configure", allow_single_file = True),
+    "_emscripten_sh": attr.label(default = "//bazel:emscripten.sh", allow_single_file = True),
     "_openjdk_sh": attr.label(default = "//bazel:openjdk.sh", executable = True, cfg = "exec", allow_single_file = True),
     "_openjdk_src": attr.label(default = "@openjdk_src//:srcs"),
     "_port": attr.label(default = "//port:srcs"),
@@ -147,19 +157,89 @@ own release, so the release a host JDK reports has to be this one.""",
     provides = [OpenJdkInfo],
 )
 
-def _openjdk_wasm_jdk_impl(ctx):
+def _emscripten_toolchain(ctx):
+    """The files and the environment of emcc, for bazel/emscripten.sh."""
     cc_toolchain = find_cpp_toolchain(ctx)
     features = cc_common.configure_features(ctx = ctx, cc_toolchain = cc_toolchain)
 
     # emsdk's toolchain names its emscripten, config, node and python
     # through the environment of its compile actions.
-    em_env = cc_common.get_environment_variables(
+    env = cc_common.get_environment_variables(
         feature_configuration = features,
         action_name = ACTION_NAMES.c_compile,
         variables = cc_common.empty_variables(),
     )
+    return struct(
+        # Python and Node.js, which emcc runs.
+        tools = cc_toolchain.all_files,
+        env = {k: env[k] for k in ["EM_BIN_PATH", "NODE_JS_PATH", "BAZEL_PYTHON_RELPATH"]},
+    )
+
+def _openjfx_impl(ctx):
+    boot = ctx.toolchains[_BOOT_JDK].java_runtime
+    emscripten = _emscripten_toolchain(ctx)
+    jmods = ctx.actions.declare_directory(ctx.label.name + "/jmods")
+    library = ctx.actions.declare_file(ctx.label.name + "/libjavafx.a")
+    ctx.actions.run(
+        executable = ctx.executable._openjfx_sh,
+        env = emscripten.env | {
+            "PORT_BUILD": ctx.file._build_script.path,
+            "JFXSRC": ctx.file._properties.dirname,
+            "JDKSRC": ctx.file._configure.dirname,
+            "BOOTJDK": boot.java_home,
+            "ANTLR": ctx.file._antlr.path,
+            "OUT_JMODS": jmods.path,
+            "OUT_LIB": library.path,
+        },
+        inputs = depset(
+            [ctx.file._build_script, ctx.file._emscripten_sh, ctx.file._properties, ctx.file._configure, ctx.file._antlr] +
+            ctx.files._emscripten,
+            transitive = [
+                ctx.attr._headers[DefaultInfo].files,
+                ctx.attr._openjfx_src[DefaultInfo].files,
+                ctx.attr._port[DefaultInfo].files,
+                boot.files,
+                emscripten.tools,
+            ],
+        ),
+        outputs = [jmods, library],
+        mnemonic = "OpenJfx",
+        progress_message = "Building JavaFX for wasm32-emscripten",
+    )
+    return [
+        DefaultInfo(files = depset([jmods, library])),
+        OpenJfxInfo(jmods = jmods, library = library),
+    ]
+
+openjfx = rule(
+    implementation = _openjfx_impl,
+    doc = "JavaFX with windows on the page: built with port/javafx/build.sh.",
+    cfg = wasm_transition,
+    attrs = {
+        "_allowlist_function_transition": attr.label(
+            default = "@bazel_tools//tools/allowlists/function_transition_allowlist",
+        ),
+        "_antlr": attr.label(default = "@antlr4//file", allow_single_file = True),
+        "_build_script": attr.label(default = "//port:javafx/build.sh", allow_single_file = True),
+        "_configure": attr.label(default = "@openjdk_src//:configure", allow_single_file = True),
+        "_emscripten": attr.label(default = "//bazel/toolchains:emscripten", cfg = "exec"),
+        "_emscripten_sh": attr.label(default = "//bazel:emscripten.sh", allow_single_file = True),
+        "_headers": attr.label(default = "@openjdk_src//:javafx_headers"),
+        "_openjfx_sh": attr.label(default = "//bazel:openjfx.sh", executable = True, cfg = "exec", allow_single_file = True),
+        "_openjfx_src": attr.label(default = "@openjfx_src//:srcs"),
+        "_port": attr.label(default = "//port:javafx_srcs"),
+        "_properties": attr.label(default = "@openjfx_src//:build.properties", allow_single_file = True),
+    },
+    toolchains = [_BOOT_JDK] + use_cpp_toolchain(),
+    fragments = ["cpp"],
+    provides = [OpenJfxInfo],
+)
+
+def _openjdk_wasm_jdk_impl(ctx):
+    emscripten = _emscripten_toolchain(ctx)
     host_jdk = ctx.attr.host_jdk[OpenJdkInfo].java_home
     libffi = _gen_dir(ctx.attr.libffi)
+    javafx = ctx.attr.javafx[OpenJfxInfo].library
 
     launcher = ctx.actions.declare_file(ctx.label.name + "/java.js")
     wasm = ctx.actions.declare_file(ctx.label.name + "/java.wasm")
@@ -173,17 +253,13 @@ def _openjdk_wasm_jdk_impl(ctx):
             "OUT_WASM": wasm.path,
             "OUT_JMODS": jmods.path,
         },
-        extra_inputs = [host_jdk, libffi] + ctx.files._emscripten + ctx.files._fonts,
-        # Python and Node.js, which emcc runs.
-        extra_tool_files = [cc_toolchain.all_files],
-        extra_env = {
+        extra_inputs = [host_jdk, libffi, javafx] + ctx.files._emscripten + ctx.files._fonts,
+        extra_tool_files = [emscripten.tools],
+        extra_env = emscripten.env | {
             "HOSTJDK": host_jdk.path,
             "LIBFFI": libffi.path,
             "FONTS": ctx.files._fonts[0].dirname,
-            "EM_BIN_PATH": em_env["EM_BIN_PATH"],
-            "EM_CONFIG_PATH": em_env["EM_CONFIG_PATH"],
-            "NODE_JS_PATH": em_env["NODE_JS_PATH"],
-            "BAZEL_PYTHON_RELPATH": em_env["BAZEL_PYTHON_RELPATH"],
+            "JVM_PORT_LIBS": javafx.path,
         },
         mnemonic = "OpenJdkWasm",
         message = "Building OpenJDK for wasm32-emscripten (configure and make static-jdk-image jmods)",
@@ -205,6 +281,11 @@ openjdk_wasm_jdk = rule(
             providers = [OpenJdkInfo],
             doc = "The build JDK: a host JDK of the same release.",
         ),
+        "javafx": attr.label(
+            mandatory = True,
+            providers = [OpenJfxInfo],
+            doc = "JavaFX, whose native methods are linked in.",
+        ),
         "libffi": attr.label(
             mandatory = True,
             doc = "libffi for wasm, a rules_foreign_cc build.",
@@ -225,14 +306,15 @@ def _jlink_image_impl(ctx):
     java_home = ctx.attr.jlink[OpenJdkInfo].java_home
     out = ctx.actions.declare_directory(ctx.label.name)
     args = ctx.actions.args()
-    args.add("--module-path", jdk.jmods.path)
+    jmods = [jdk.jmods] + [m[OpenJfxInfo].jmods for m in ctx.attr.more_modules]
+    args.add("--module-path", ":".join([d.path for d in jmods]))
     args.add_joined("--add-modules", ctx.attr.modules, join_with = ",")
     args.add_all(ctx.attr.options)
     ctx.actions.run_shell(
         # jlink writes only a directory that does not exist yet.
         command = 'rmdir "$2" && "$1"/bin/jlink "${@:3}" --output "$2"',
         arguments = [java_home.path, out.path, args],
-        inputs = [java_home, jdk.jmods],
+        inputs = [java_home] + jmods,
         outputs = [out],
         mnemonic = "Jlink",
         progress_message = "Linking the runtime image %{label}",
@@ -246,6 +328,7 @@ jlink_image = rule(
         "jdk": attr.label(mandatory = True, providers = [WasmJdkInfo]),
         "jlink": attr.label(mandatory = True, cfg = "exec", providers = [OpenJdkInfo]),
         "modules": attr.string_list(mandatory = True, doc = "Root modules; jlink adds what they require."),
+        "more_modules": attr.label_list(providers = [OpenJfxInfo], doc = "Where else modules are found."),
         "options": attr.string_list(doc = "More jlink options."),
     },
 )

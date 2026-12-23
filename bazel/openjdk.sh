@@ -6,9 +6,8 @@
 #   MODE=host  OUT_JAVA_HOME                  images/jdk
 #   MODE=wasm  OUT_LAUNCHER OUT_WASM OUT_JMODS  the launcher and jmods
 set -euo pipefail
-EXECROOT="$PWD"
-abs() { case "$1" in /*) echo "$1" ;; *) echo "$EXECROOT/$1" ;; esac; }
-for v in JDKSRC PORT_BUILD BOOTJDK MAKE_BIN M4_BIN AUTOCONF_DIR HOSTJDK LIBFFI FONTS \
+source "$(dirname "$0")/emscripten.sh"
+for v in JDKSRC PORT_BUILD BOOTJDK MAKE_BIN M4_BIN AUTOCONF_DIR HOSTJDK LIBFFI FONTS JVM_PORT_LIBS \
          EM_BIN_PATH NODE_JS_PATH BAZEL_PYTHON_RELPATH \
          OUT_JAVA_HOME OUT_LAUNCHER OUT_WASM OUT_JMODS; do
   [[ -n "${!v:-}" ]] && printf -v "$v" '%s' "$(abs "${!v}")"
@@ -54,18 +53,8 @@ case "$MODE" in
     cp -R "$WORK/build/images/jdk/." "$OUT_JAVA_HOME"
     ;;
   wasm)
-    # Emscripten from emsdk's toolchain, with its prebuilt system libraries
-    # used read-only.
-    export EMSDK_BIN="$EM_BIN_PATH" EMSDK_PYTHON="$BAZEL_PYTHON_RELPATH"
-    export EM_CONFIG="$WORK/emscripten_config" EM_CACHE="$EM_BIN_PATH/emscripten/cache"
-    cat > "$EM_CONFIG" <<CONFIG
-LLVM_ROOT = '$EM_BIN_PATH/bin'
-BINARYEN_ROOT = '$EM_BIN_PATH'
-NODE_JS = '$NODE_JS_PATH'
-CACHE = '$EM_CACHE'
-FROZEN_CACHE = True
-CONFIG
-    export PATH="$(dirname "$NODE_JS_PATH"):$PATH"
+    use_emscripten "$WORK"
+    export JVM_PORT_LIBS # JavaFX, if given
     export BUILDDIR="$WORK/build" BUILD_JDK="$HOSTJDK" LIBFFI FONTS
     port_build configure
     port_build make static-jdk-image jmods

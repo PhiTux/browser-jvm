@@ -47,6 +47,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 public final class Main {
     /** How long the project's threads get to end after an interrupt. */
     private static final long GRACE_MS = 200;
+    /** And a JavaFX program, which has a stop method. */
+    private static final long JAVAFX_MS = 1500;
 
     private final OutputStream control;
     private final List<File> libraries;
@@ -152,6 +154,13 @@ public final class Main {
                 Object target = q.get("object") == null ? null : values.get(q.get("object"));
                 Class<?> c = target == null ? find(q.get("class")) : target.getClass();
                 List<?> args = (List<?>) q.get("args");
+                if (target == null && Describe.isJavaFX(c) && isMain((String) q.get("method")) && !hasMain(c)) {
+                    // What java does with such a class.
+                    String[] converted = (String[]) convert(args, new Class<?>[] {String[].class})[0];
+                    run(id, () -> values.toHost(called(() -> Class.forName("javafx.application.Application")
+                        .getMethod("launch", Class.class, String[].class).invoke(null, c, converted)), void.class));
+                    return;
+                }
                 Method m = method(c, (String) q.get("method"), args.size(), target == null);
                 Object[] converted = convert(args, m.getParameterTypes());
                 run(id, () -> values.toHost(called(() -> m.invoke(target, converted)), m.getReturnType()));
@@ -289,6 +298,19 @@ public final class Main {
         return found.values().iterator().next();
     }
 
+    private static boolean isMain(String method) {
+        return method.equals("main") || method.equals("main(java.lang.String[])");
+    }
+
+    private static boolean hasMain(Class<?> c) {
+        for (Class<?> s = c; s != null; s = s.getSuperclass()) {
+            for (Method m : s.getDeclaredMethods()) {
+                if (m.getName().equals("main") && Modifier.isStatic(m.getModifiers())) return true;
+            }
+        }
+        return false;
+    }
+
     private static void addInterfaces(Set<Class<?>> types, Class<?> c) {
         for (Class<?> i : c.getInterfaces()) {
             types.add(i);
@@ -405,13 +427,12 @@ public final class Main {
      */
     private int quiet() {
         if (busy) stopping = true;
-        Windows.close(GRACE_MS);
-        int left = running();
-        if (left == 0) return 0;
-        long end = System.nanoTime() + GRACE_MS * 1_000_000;
-        while ((left = running()) > 0 && System.nanoTime() < end) {
+        Thread javafx = Windows.close(GRACE_MS);
+        int left;
+        long end = System.nanoTime() + (javafx != null ? JAVAFX_MS : GRACE_MS) * 1_000_000;
+        while ((left = running(javafx)) > 0 && System.nanoTime() < end) {
             // Again each time: AWT starts another event thread if events are left.
-            projectThreads.interrupt();
+            for (Thread t : threads(javafx)) t.interrupt();
             try {
                 Thread.sleep(5);
             } catch (InterruptedException e) {
@@ -421,11 +442,32 @@ public final class Main {
         return left;
     }
 
-    private int running() {
-        Thread[] threads = new Thread[projectThreads.activeCount() + 16];
-        int n = projectThreads.enumerate(threads), count = busy ? 1 : 0;
-        for (int i = 0; i < n; i++) if (threads[i] != runner) count++;
+    private int running(Thread javafx) {
+        int count = busy || javafx != null && javafx.isAlive() ? 1 : 0;
+        for (Thread t : threads(javafx)) if (t != runner && !t.getName().equals(Windows.JAVAFX_THREAD)) count++;
         return count;
+    }
+
+    /**
+     * The project's threads. JavaFX's own are among them if a thread of the
+     * project started them, but they serve the next one too; its event thread
+     * only counts as long as something waits for it.
+     */
+    private List<Thread> threads(Thread javafx) {
+        Thread[] threads = new Thread[projectThreads.activeCount() + 16];
+        int n = projectThreads.enumerate(threads);
+        List<Thread> out = new ArrayList<>();
+        for (Thread t : Arrays.asList(threads).subList(0, n)) {
+            if (t.getName().equals(Windows.JAVAFX_THREAD) ? javafx != null && javafx.isAlive() : !isIdlePool(t)) out.add(t);
+        }
+        return out;
+    }
+
+    /** A thread of javafx.concurrent.Service that has nothing to do. It ends a second later. */
+    private static boolean isIdlePool(Thread t) {
+        ThreadGroup group = t.getThreadGroup();
+        return group != null && group.getName().equals("javafx concurrent thread pool")
+            && Arrays.stream(t.getStackTrace()).anyMatch((f) -> f.getMethodName().equals("getTask"));
     }
 
     // ---- replies -------------------------------------------------------------

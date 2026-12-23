@@ -10,7 +10,7 @@ load("@bazel_lib//lib:copy_to_directory.bzl", "copy_to_directory")
 load("@bazel_lib//lib:run_binary.bzl", "run_binary")
 load("@bazel_skylib//rules:write_file.bzl", "write_file")
 load("@rules_python//python:defs.bzl", "py_binary")
-load("//bazel:openjdk.bzl", "emscripten_notices", "jlink_image", "openjdk_host_jdk", "openjdk_wasm_jdk")
+load("//bazel:openjdk.bzl", "emscripten_notices", "jlink_image", "openjdk_host_jdk", "openjdk_wasm_jdk", "openjfx")
 
 exports_files(["LICENSE"])
 
@@ -18,15 +18,20 @@ exports_files(["LICENSE"])
 # jlink links the wasm JDK's modules, which must be of the same release.
 openjdk_host_jdk(name = "host_jdk")
 
+# JavaFX: its modules, and the native code that goes into java.wasm.
+openjfx(name = "javafx")
+
 # OpenJDK for wasm32-emscripten: java.js, java.wasm and the jmods.
 openjdk_wasm_jdk(
     name = "wasm_jdk",
     host_jdk = ":host_jdk",
+    javafx = ":javafx",
     libffi = "//third_party/libffi",
 )
 
 # The JDK the playground runs: what a typical program or jar uses, plus the
-# tools the site offers (javac, jar, javap, jdeps, jshell), and AWT and Swing.
+# tools the site offers (javac, jar, javap, jdeps, jshell), and AWT, Swing
+# and JavaFX.
 jlink_image(
     name = "jdk_image",
     jdk = ":wasm_jdk",
@@ -47,6 +52,11 @@ jlink_image(
         "java.transaction.xa",
         "java.xml",
         "java.xml.crypto",
+        "javafx.base",
+        "javafx.controls",
+        "javafx.fxml",
+        "javafx.graphics",
+        "javafx.swing",
         "jdk.charsets",
         "jdk.compiler",
         "jdk.crypto.ec",
@@ -57,8 +67,10 @@ jlink_image(
         "jdk.localedata",
         "jdk.net",
         "jdk.unsupported",
+        "jdk.unsupported.desktop",
         "jdk.zipfs",
     ],
+    more_modules = [":javafx"],
     options = [
         "--strip-debug",
         "--no-man-pages",
@@ -81,7 +93,7 @@ run_binary(
 )
 
 # java.wasm is OpenJDK (GPLv2, most of the class library with the Classpath
-# Exception) linked with emscripten's runtime, musl and libffi.
+# Exception) and JavaFX (the same) linked with emscripten's runtime, musl and libffi.
 emscripten_notices(
     name = "emscripten_legal",
     notices = {

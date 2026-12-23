@@ -13,6 +13,7 @@
 #   BUILD_JDK that host JDK, if not $HOSTBUILDDIR/images/jdk
 #   EMSDK_BIN emscripten bin repo root (contains bin/ and emscripten/)
 #   FONTS     directory with the DejaVu fonts (.ttf), for AWT and Swing
+#   JVM_PORT_LIBS  static libraries to link in, such as JavaFX's (optional)
 #   LIBFFI    wasm libffi prefix (include/, lib/libffi.a)
 #   BUILD_CC / BUILD_CXX  host C/C++ compilers for build tools
 #   EMSDK_PYTHON  python for emscripten and port/gen_dlfcn.py
@@ -35,6 +36,7 @@ if [[ "${1:-all}" != host ]]; then
 fi
 # Read by make/StaticLibs.gmk for the emscripten launcher link.
 export JVM_PORT_DIR="$PORT"
+export JVM_PORT_LIBS="${JVM_PORT_LIBS:-}"
 # One build serves the browser and Node: a factory (createJava) that makes a
 # fresh instance per run, with an in-memory filesystem the host fills in.
 # main() runs on a pthread so the JS thread stays free to start workers.

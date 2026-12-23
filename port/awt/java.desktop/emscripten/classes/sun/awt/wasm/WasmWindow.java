@@ -289,6 +289,16 @@ final class WasmWindow implements PlatformWindow {
         if (next != null) next.requestWindowFocus();
     }
 
+    /** A window of JavaFX's is active now. */
+    void lost() {
+        synchronized (windows) {
+            if (active != this) return;
+            active = null;
+        }
+        send(WasmDisplay.ACTIVE, 0);
+        peer.notifyActivation(false, null);
+    }
+
     private boolean canActivate() {
         return this != active && visible && !blocked && (state & Frame.ICONIFIED) == 0
             && !peer.isSimpleWindow() && target.isFocusableWindow();
@@ -310,7 +320,11 @@ final class WasmWindow implements PlatformWindow {
     void pressed() {
         LWWindowPeer blocker = peer.getBlocker();
         if (blocker != null) blocker.getPlatformWindow().toFront();
-        else if (!peer.isSimpleWindow()) toFront();
+        else if (!peer.isSimpleWindow()) {
+            toFront();
+            // AWT would, but not while it still learns of the last change.
+            if (target.isFocusableWindow()) requestWindowFocus();
+        }
     }
 
     void close() {

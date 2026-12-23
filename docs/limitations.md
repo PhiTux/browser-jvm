@@ -14,7 +14,7 @@ The browser JDK is a jlink image with these modules:
 
 `java.base`, `java.compiler`, `java.desktop`, `java.instrument`, `java.logging`, `java.management`, `java.naming`, `java.net.http`, `java.prefs`, `java.scripting`, `java.sql`, `java.sql.rowset`, `java.transaction.xa`, `java.xml`, `java.xml.crypto`, `jdk.charsets`, `jdk.compiler`, `jdk.crypto.ec`, `jdk.httpserver`, `jdk.jartool`, `jdk.jdeps`, `jdk.jshell`, `jdk.localedata` (English only), `jdk.net`, `jdk.unsupported`, `jdk.zipfs`.
 
-AWT and Swing work in the page, with some limits: see [Windows](windows.md).
+AWT, Swing and JavaFX work in the page, with some limits: see [Windows](windows.md).
 
 ## Platform
 

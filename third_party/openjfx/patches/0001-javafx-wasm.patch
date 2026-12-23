@@ -1,0 +1,521 @@
+diff --git a/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java b/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
+--- a/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
++++ b/modules/javafx.base/src/main/java/com/sun/javafx/PlatformUtil.java
+@@ -56,7 +56,8 @@ public class PlatformUtil {
+     private static final boolean ANDROID = "android".equals(javafxPlatform) || "Dalvik".equals(System.getProperty("java.vm.name"));
+     private static final boolean WINDOWS = os.startsWith("Windows");
+     private static final boolean MAC = os.startsWith("Mac");
+-    private static final boolean LINUX = os.startsWith("Linux") && !ANDROID;
++    // On a web page, everything but the windows is as on Linux.
++    private static final boolean LINUX = (os.startsWith("Linux") || os.equals("Emscripten")) && !ANDROID;
+     private static final boolean SOLARIS = os.startsWith("SunOS");
+     private static final boolean IOS = os.startsWith("iOS");
+     private static final boolean STATIC_BUILD = "Substrate VM".equals(System.getProperty("java.vm.name"));
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/ui/Platform.java
+@@ -33,6 +33,7 @@ final class Platform {
+     public static final String GTK = "Gtk";
+     public static final String IOS = "Ios";
+     public static final String HEADLESS = "Headless";
++    public static final String WASM = "Wasm";
+     public static final String UNKNOWN = "unknown";
+ 
+     static private String type = null;
+@@ -66,7 +67,7 @@ final class Platform {
+             } else if (PlatformUtil.isWindows()) {
+                 type = WINDOWS;
+             } else if (PlatformUtil.isLinux()) {
+-                type = GTK;
++                type = WASM;
+             } else if (PlatformUtil.isIOS()) {
+                 type = IOS;
+             }
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/glass/utils/NativeLibLoader.java b/modules/javafx.graphics/src/main/java/com/sun/glass/utils/NativeLibLoader.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/glass/utils/NativeLibLoader.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/glass/utils/NativeLibLoader.java
+@@ -62,7 +62,7 @@ public class NativeLibLoader {
+             StackWalker walker = StackWalker.
+                 getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+             Class caller = walker.getCallerClass();
+-            loadLibraryInternal(libname, dependencies, caller);
++            System.loadLibrary(libname); // part of the program
+             loaded.add(libname);
+         }
+     }
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/LauncherImpl.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/application/LauncherImpl.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/LauncherImpl.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/application/LauncherImpl.java
+@@ -110,6 +110,15 @@ public class LauncherImpl {
+     // Flag indicating that the toolkit has been started
+     private static final AtomicBoolean toolkitStarted = new AtomicBoolean(false);
+ 
++    // The thread that runs the application, while it does
++    private static volatile Thread launcher = null;
++
++    /** Returns when the application has ended, with its stop method. */
++    static void awaitEnd() throws InterruptedException {
++        Thread thread = launcher;
++        if (thread != null) thread.join();
++    }
++
+     // Exception found during launching
+     private static volatile RuntimeException launchException = null;
+ 
+@@ -182,6 +191,14 @@ public class LauncherImpl {
+             throw new IllegalStateException("Application launch must not be called more than once");
+         }
+ 
++        if (PlatformImpl.REUSE) {
++            // Nothing is left of the program before.
++            launchException = null;
++            error = false;
++            pConstructorError = pInitError = pStartError = pStopError = null;
++            constructorError = initError = startError = stopError = null;
++        }
++
+         if (! Application.class.isAssignableFrom(appClass)) {
+             throw new IllegalArgumentException("Error: " + appClass.getName()
+                     + " is not a subclass of javafx.application.Application");
+@@ -209,10 +226,12 @@ public class LauncherImpl {
+                 launchException =
+                     new RuntimeException("Application launch error", err);
+             } finally {
++                if (PlatformImpl.REUSE) launchCalled.set(false);
+                 launchLatch.countDown();
+             }
+         });
+         launcherThread.setName("JavaFX-Launcher");
++        launcher = launcherThread;
+         launcherThread.start();
+ 
+         // Wait for FX launcher thread to finish before returning to user
+@@ -647,7 +666,7 @@ public class LauncherImpl {
+     }
+ 
+     private static void startToolkit() throws InterruptedException {
+-        if (toolkitStarted.getAndSet(true)) {
++        if (toolkitStarted.getAndSet(true) && !PlatformImpl.REUSE) {
+             return;
+         }
+ 
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/PlatformImpl.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/application/PlatformImpl.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/PlatformImpl.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/application/PlatformImpl.java
+@@ -58,6 +58,7 @@ import javafx.application.ConditionalFeature;
+ import javafx.beans.property.BooleanProperty;
+ import javafx.beans.property.SimpleBooleanProperty;
+ import javafx.scene.Scene;
++import javafx.stage.Window;
+ 
+ public class PlatformImpl {
+ 
+@@ -104,6 +105,12 @@ public class PlatformImpl {
+ 
+     private static final boolean verbose = Boolean.getBoolean("javafx.verbose");
+ 
++    /**
++     * Whether this JVM runs several programs, one after the other. Then the
++     * end of a program is not the toolkit's: it goes on for the next one.
++     */
++    static final boolean REUSE = Boolean.getBoolean("browserjvm.javafx.reuse");
++
+     private static final boolean DEBUG = Boolean.getBoolean("com.sun.javafx.application.debug");
+ 
+     /**
+@@ -179,10 +186,16 @@ public class PlatformImpl {
+         }
+ 
+         if (initialized.getAndSet(true)) {
+-            if (preventDuplicateCalls) {
++            if (preventDuplicateCalls && !REUSE) {
+                 throw new IllegalStateException("Toolkit already initialized");
+             }
+ 
++            if (REUSE) {
++                // Classes and resources are those of the program that starts now.
++                ClassLoader loader = Thread.currentThread().getContextClassLoader();
++                runLater(() -> Thread.currentThread().setContextClassLoader(loader));
++            }
++
+             // If we've already initialized, just put the runnable on the queue.
+             runLater(r);
+             return;
+@@ -459,7 +472,7 @@ public class PlatformImpl {
+             try {
+                 doneLatch.await();
+             } catch (InterruptedException ex) {
+-                ex.printStackTrace();
++                if (!REUSE) ex.printStackTrace(); // else it is how a program is ended
+             }
+         }
+     }
+@@ -560,7 +573,55 @@ public class PlatformImpl {
+         return platformExitLatch;
+     }
+ 
++    /**
++     * Ends the program that runs, whatever it is doing. Returns when its
++     * windows are closed; waits forever for a program that hangs.
++     */
++    public static void endProgram() throws InterruptedException {
++        if (!REUSE || !initialized.get()) return;
++        for (FinishListener l : finishListeners) l.exitCalled();
++        LauncherImpl.awaitEnd();
++        runAndWait(PlatformImpl::cleanUp, true);
++    }
++
++    /** Leaves the toolkit as it was before the program. */
++    private static void cleanUp() {
++        Toolkit toolkit = Toolkit.getToolkit();
++        // Closing one may open another, but not forever.
++        for (int i = 0; i < 10 && !Window.getWindows().isEmpty(); i++) {
++            for (Window w : List.copyOf(Window.getWindows())) {
++                try {
++                    w.hide();
++                } catch (Throwable t) {
++                    t.printStackTrace();
++                }
++            }
++        }
++        if (toolkit.isNestedLoopRunning()) toolkit.exitAllNestedEventLoops();
++        toolkit.getPrimaryTimer().removeAll();
++        try {
++            Method endAll = javafx.concurrent.ScheduledService.class.getDeclaredMethod("endAll");
++            endAll.setAccessible(true);
++            endAll.invoke(null);
++        } catch (ReflectiveOperationException e) {
++            throw new AssertionError(e);
++        }
++        if (Application.getUserAgentStylesheet() != null) Application.setUserAgentStylesheet(null);
++        implicitExit = true;
++        platformExit.set(false);
++        synchronized (PlatformImpl.class) {
++            firstWindowShown = false;
++            lastWindowClosed = false;
++            reallyIdle.set(false);
++        }
++    }
++
+     public static void tkExit() {
++        if (REUSE) {
++            if (initialized.get()) runAndWait(PlatformImpl::cleanUp, true);
++            return;
++        }
++
+         if (toolkitExit.getAndSet(true)) {
+             return;
+         }
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/FontConfigManager.java
+@@ -44,7 +44,7 @@ public class FontConfigManager {
+     static {
+         String dbg = System.getProperty("prism.debugfonts", "");
+         debugFonts = "true".equals(dbg);
+-        String ufc = System.getProperty("prism.useFontConfig", "true");
++        String ufc = System.getProperty("prism.useFontConfig", "false");
+         useFontConfig = "true".equals(ufc);
+         String emb = System.getProperty("prism.embeddedfonts", "");
+         useEmbeddedFontSupport = "true".equals(emb);
+@@ -158,7 +158,7 @@ public class FontConfigManager {
+         if (useEmbeddedFontSupport ||
+             !foundFontConfig)
+         {
+-            EmbeddedFontSupport.initLogicalFonts(fontArr);
++            WasmFonts.initLogicalFonts(fontArr);
+         }
+         FontConfigFont anyFont = null;
+         /* If don't find anything (eg no libfontconfig), then just return */
+@@ -238,9 +238,9 @@ public class FontConfigManager {
+         if (fontConfigFailed ||
+             useEmbeddedFontSupport ||
+             !pnm) {
+-            EmbeddedFontSupport.populateMaps(fontToFileMap,
+-                                             fontToFamilyNameMap,
+-                                             familyToFontListMap, locale);
++            WasmFonts.populateMaps(fontToFileMap,
++                                   fontToFamilyNameMap,
++                                   familyToFontListMap);
+         }
+     }
+ 
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFactory.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFactory.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFactory.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFactory.java
+@@ -85,13 +85,7 @@ public class FTFactory extends PrismFontFactory {
+ 
+     @Override
+     public GlyphLayout createGlyphLayout() {
+-        if (OSFreetype.isPangoEnabled()) {
+-            return new PangoGlyphLayout();
+-        }
+-        if (OSFreetype.isHarfbuzzEnabled()) {
+-            return new HBGlyphLayout();
+-        }
+-        return new FTStubGlyphLayout();
++        return new WasmGlyphLayout();
+     }
+ 
+     @Override
+@@ -113,9 +107,6 @@ public class FTFactory extends PrismFontFactory {
+         }
+         OSFreetype.FT_Done_FreeType(library);
+         if (error != 0) return false;
+-        if (OSFreetype.isPangoEnabled()) {
+-            return OSPango.FcConfigAppFontAddFile(0, path);
+-        }
+         return true;
+     }
+ 
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontFile.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontFile.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontFile.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontFile.java
+@@ -31,7 +31,9 @@ import com.sun.javafx.font.FontStrikeDesc;
+ import com.sun.javafx.font.PrismFontFactory;
+ import com.sun.javafx.font.PrismFontFile;
+ import com.sun.javafx.font.PrismFontStrike;
++import com.sun.javafx.font.WasmFonts;
+ import com.sun.javafx.geom.Path2D;
++import com.sun.javafx.geom.transform.Affine2D;
+ import com.sun.javafx.geom.transform.BaseTransform;
+ 
+ class FTFontFile extends PrismFontFile {
+@@ -51,13 +53,26 @@ class FTFontFile extends PrismFontFile {
+     private long library;
+     private long face;
+     private FTDisposer disposer;
++    /** An italic made of the upright font: how far a glyph leans per unit of height. */
++    final float slant;
+ 
+     FTFontFile(String name, String filename, int fIndex, boolean register,
+                boolean embedded, boolean copy) throws Exception {
+-        super(name, filename, fIndex, register, embedded, copy);
++        super(name, WasmFonts.file(filename), fIndex, register, embedded, copy);
++        slant = WasmFonts.isOblique(filename) ? WasmFonts.SLANT : 0;
+         init();
+     }
+ 
++    @Override
++    public String getFullName() {
++        return slant != 0 ? super.getFullName() + WasmFonts.OBLIQUE : super.getFullName();
++    }
++
++    @Override
++    public boolean isItalic() {
++        return slant != 0 || super.isItalic();
++    }
++
+     private synchronized void init() throws Exception {
+         long[] ptr = new long[1];
+         int error = OSFreetype.FT_Init_FreeType(ptr);
+@@ -114,7 +129,9 @@ class FTFontFile extends PrismFontFile {
+         OSFreetype.FT_Set_Char_Size(face, 0, size26dot6, 72, 72);
+         int flags = OSFreetype.FT_LOAD_NO_HINTING | OSFreetype.FT_LOAD_NO_BITMAP | OSFreetype.FT_LOAD_IGNORE_TRANSFORM;
+         OSFreetype.FT_Load_Glyph(face, gc, flags);
+-        return OSFreetype.FT_Outline_Decompose(face);
++        Path2D outline = OSFreetype.FT_Outline_Decompose(face);
++        if (slant != 0 && outline != null) outline.transform(new Affine2D(1, 0, -slant, 1, 0, 0));
++        return outline;
+     }
+ 
+     synchronized void initGlyph(FTGlyph glyph, FTFontStrike strike) {
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontStrike.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontStrike.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontStrike.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/font/freetype/FTFontStrike.java
+@@ -43,6 +43,11 @@ class FTFontStrike extends PrismFontStrike<FTFontFile> {
+         float maxDim = PrismFontFactory.getFontSizeLimit();
+         if (tx.isTranslateOrIdentity()) {
+             drawShapes = size > maxDim;
++            if (fontResource.slant != 0) {
++                matrix = new FT_Matrix();
++                matrix.xx = matrix.yy = 1 << 16;
++                matrix.xy = (int)(fontResource.slant * 65536);
++            }
+         } else {
+             BaseTransform tx2d = getTransform();
+             matrix = new FT_Matrix();
+@@ -51,6 +56,8 @@ class FTFontStrike extends PrismFontStrike<FTFontFile> {
+             matrix.yx = (int)(-tx2d.getMyx() * 65536.0f); /*Inverted coordinates system */
+             matrix.xy = (int)(-tx2d.getMxy() * 65536.0f); /*Inverted coordinates system */
+             matrix.yy = (int)( tx2d.getMyy() * 65536.0f);
++            matrix.xy += (long)(matrix.xx * fontResource.slant);
++            matrix.yy += (long)(matrix.yx * fontResource.slant);
+ 
+             if (Math.abs(tx2d.getMxx() * size) > maxDim ||
+                 Math.abs(tx2d.getMyx() * size) > maxDim ||
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/iio/ImageStorage.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/iio/ImageStorage.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/iio/ImageStorage.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/iio/ImageStorage.java
+@@ -30,7 +30,6 @@ import com.sun.javafx.iio.ImageFormatDescription.Signature;
+ import com.sun.javafx.iio.bmp.BMPImageLoaderFactory;
+ import com.sun.javafx.iio.common.ImageTools;
+ import com.sun.javafx.iio.gif.GIFImageLoaderFactory;
+-import com.sun.javafx.iio.ios.IosImageLoaderFactory;
+ import com.sun.javafx.iio.jpeg.JPEGImageLoaderFactory;
+ import com.sun.javafx.iio.png.PNGImageLoaderFactory;
+ import com.sun.javafx.logging.PlatformLogger;
+@@ -193,13 +192,7 @@ public class ImageStorage {
+     }
+ 
+     public ImageStorage() {
+-        if (isIOS) {
+-            //On iOS we have single factory/ native loader
+-            //for all image formats
+-            loaderFactories = new ImageLoaderFactory[]{
+-                IosImageLoaderFactory.getInstance()
+-            };
+-        } else {
++        {
+             loaderFactories = new ImageLoaderFactory[]{
+                 GIFImageLoaderFactory.getInstance(),
+                 JPEGImageLoaderFactory.getInstance(),
+@@ -559,10 +552,6 @@ public class ImageStorage {
+     }
+ 
+     private ImageLoader findImageLoader(InputStream stream, ImageLoadListener listener) throws IOException {
+-        if (isIOS) {
+-            return IosImageLoaderFactory.getInstance().createImageLoader(stream);
+-        }
+-
+         // We need a stream that supports the mark and reset methods, since J2DImageLoader
+         // is used as a fallback after our built-in loader selection has already consumed
+         // part of the input stream.
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/runtime/async/BackgroundExecutor.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/runtime/async/BackgroundExecutor.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/runtime/async/BackgroundExecutor.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/runtime/async/BackgroundExecutor.java
+@@ -40,6 +40,15 @@ public class BackgroundExecutor {
+     private static ExecutorService instance;
+     private static ScheduledExecutorService timerInstance;
+ 
++    /** Not the group of the program that happens to need them first. */
++    public static final ThreadGroup GROUP = rootGroup();
++
++    private static ThreadGroup rootGroup() {
++        ThreadGroup group = Thread.currentThread().getThreadGroup();
++        while (group.getParent() != null) group = group.getParent();
++        return group;
++    }
++
+     private BackgroundExecutor() {
+         // not instantiable
+     }
+@@ -47,7 +56,7 @@ public class BackgroundExecutor {
+     public static synchronized ExecutorService getExecutor() {
+         if (instance == null) {
+             instance = Executors.newCachedThreadPool(r -> {
+-                Thread t = new Thread(r);
++                Thread t = new Thread(GROUP, r);
+                 t.setPriority(Thread.MIN_PRIORITY);
+                 return t;
+             });
+@@ -62,7 +71,7 @@ public class BackgroundExecutor {
+             // @@@ Here's where we load the configuration and such
+             timerInstance = new ScheduledThreadPoolExecutor(1,
+                     r -> {
+-                        Thread t = new Thread(r);
++                        Thread t = new Thread(GROUP, r);
+                         t.setDaemon(true);
+                         return t;
+                     }
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/PrismImageLoader2.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/PrismImageLoader2.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/PrismImageLoader2.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/PrismImageLoader2.java
+@@ -259,8 +259,7 @@ class PrismImageLoader2 implements com.sun.javafx.tk.ImageLoader {
+ 
+         private static ExecutorService createExecutor() {
+             final ThreadGroup bgLoadingThreadGroup =
+-                    new ThreadGroup(QuantumToolkit.getFxUserThread()
+-                            .getThreadGroup(),
++                    new ThreadGroup(com.sun.javafx.runtime.async.BackgroundExecutor.GROUP,
+                             "Background image loading thread pool");
+ 
+             final ThreadFactory bgLoadingThreadFactory = runnable -> {
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/QuantumRenderer.java b/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/QuantumRenderer.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/QuantumRenderer.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/javafx/tk/quantum/QuantumRenderer.java
+@@ -131,7 +131,10 @@ final class QuantumRenderer extends ThreadPoolExecutor  {
+ 
+         @Override public Thread newThread(Runnable r) {
+             final PipelineRunnable pipeline = new PipelineRunnable(r);
+-            Thread th = new Thread(pipeline);
++            // Not in the group of the program that happens to be first.
++            ThreadGroup group = Thread.currentThread().getThreadGroup();
++            while (group.getParent() != null) group = group.getParent();
++            Thread th = new Thread(group, pipeline);
+             th.setName("QuantumRenderer-" + threadNumber.getAndIncrement());
+             th.setDaemon(true);
+             th.setUncaughtExceptionHandler((t, thr) -> {
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/prism/impl/PrismSettings.java b/modules/javafx.graphics/src/main/java/com/sun/prism/impl/PrismSettings.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/prism/impl/PrismSettings.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/prism/impl/PrismSettings.java
+@@ -211,7 +211,7 @@ public final class PrismSettings {
+         } else if (PlatformUtil.isAndroid()) {
+                 tryOrderArr = new String[] { "es2" };
+         } else if (PlatformUtil.isLinux()) {
+-            tryOrderArr = new String[] { "es2", "sw" };
++            tryOrderArr = new String[] { "sw" };
+         } else {
+             tryOrderArr = new String[] { "sw" };
+         }
+diff --git a/modules/javafx.graphics/src/main/java/com/sun/scenario/animation/AbstractPrimaryTimer.java b/modules/javafx.graphics/src/main/java/com/sun/scenario/animation/AbstractPrimaryTimer.java
+--- a/modules/javafx.graphics/src/main/java/com/sun/scenario/animation/AbstractPrimaryTimer.java
++++ b/modules/javafx.graphics/src/main/java/com/sun/scenario/animation/AbstractPrimaryTimer.java
+@@ -182,6 +182,16 @@ public abstract class AbstractPrimaryTimer {
+         }
+     }
+ 
++    /** Stops all animations: the program they belong to has ended. */
++    @SuppressWarnings("unchecked")
++    public void removeAll() {
++        receivers = new ReceiverRecord[2];
++        receiversLength = 0;
++        animationTimers = new ReceiverRecord[2];
++        animationTimersLength = 0;
++        theMainLoop.updateAnimationRunnable();
++    }
++
+     public void addAnimationTimer(TimerReceiver timer) {
+         boolean needMoreSize = animationTimersLength == animationTimers.length;
+         if (animationTimersLocked || needMoreSize) {
+diff --git a/modules/javafx.graphics/src/main/java/javafx/concurrent/ScheduledService.java b/modules/javafx.graphics/src/main/java/javafx/concurrent/ScheduledService.java
+--- a/modules/javafx.graphics/src/main/java/javafx/concurrent/ScheduledService.java
++++ b/modules/javafx.graphics/src/main/java/javafx/concurrent/ScheduledService.java
+@@ -215,7 +215,18 @@ public abstract class ScheduledService<V> extends Service<V> {
+      * This Timer is used to schedule the delays for each ScheduledService. A single timer
+      * ought to be able to easily service thousands of ScheduledService objects.
+      */
+-    private static final Timer DELAY_TIMER = new Timer("ScheduledService Delay Timer", true);
++    private static Timer delayTimer;
++
++    private static synchronized Timer delayTimer() {
++        if (delayTimer == null) delayTimer = new Timer("ScheduledService Delay Timer", true);
++        return delayTimer;
++    }
++
++    /** No service starts again: the program they belong to has ended. For PlatformImpl. */
++    private static synchronized void endAll() {
++        if (delayTimer != null) delayTimer.cancel();
++        delayTimer = null;
++    }
+ 
+     /**
+      * The initial delay between when the ScheduledService is first started, and when it will begin
+@@ -336,7 +347,7 @@ public abstract class ScheduledService<V> extends Service<V> {
+     private boolean freshStart = true;
+ 
+     /**
+-     * This is a TimerTask scheduled with the DELAY_TIMER. All it does is kick off the execution
++     * This is a TimerTask scheduled with the delayTimer(). All it does is kick off the execution
+      * of the actual background Task.
+      */
+     private TimerTask delayTask = null;
+@@ -486,7 +497,7 @@ public abstract class ScheduledService<V> extends Service<V> {
+      * @param delay &gt;= 0
+      */
+     void schedule(TimerTask task, long delay) {
+-        DELAY_TIMER.schedule(task, delay);
++        delayTimer().schedule(task, delay);
+     }
+ 
+     /**

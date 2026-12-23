@@ -22,7 +22,7 @@ Zwei getrennte Produkte:
 - BlueJ-Projekte müssen importierbar sein.
 - Die Entwicklung übernimmt die KI, der Projektinhaber testet und entscheidet.
 - Die Runtime bleibt unter GPLv2 mit Classpath Exception (wie OpenJDK).
-- Swing zuerst. JavaFX ist gewünscht, aber offen und nicht Teil der Etappen 1 bis 4.
+- Swing zuerst, JavaFX danach (Etappe 5, vom Projektinhaber gewünscht).
 
 ## Ausgangslage
 
@@ -84,6 +84,12 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 - Vergleichstests JIT gegen Interpreter übernehmen.
 - **Fertig, wenn:** alle Vergleichstests bestehen und `javac` sowie Swing messbar
   schneller sind als in Etappe 3.
+
+### 5. JavaFX
+- OpenJFX regulär aus dem Quelltext bauen, mit eigener Plattform für Fenster und Schriften.
+- Ohne WebView, Medien, 3D und Drucken.
+- **Fertig, wenn:** JavaFX-Programme mit Steuerelementen, FXML, CSS, Dialogen und Animation
+  in einer Session mehrmals nacheinander laufen und sich mit `stop` beenden lassen.
 
 ## Später (noch nicht begonnen)
 
@@ -175,9 +181,19 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - Download: `java.wasm` 7,6 MB (vorher 7,5), `jdk.bundle.gz` unverändert.
   - Grenze: 12.000 übersetzte Methoden und Schleifen je JVM, danach nur noch interpretiert.
   - Nicht bestätigt: mit welchem Browser der Projektinhaber geprüft hat, Safari/iPad.
-- [ ] Vorschläge beim Tippen für die IDE: `complete` und `parameters` in `web/session.js`,
-  JVM-Seite in `Completer.java`, beschrieben in `docs/session.md`.
+- [x] Vorschläge beim Tippen für die IDE: `complete` und `parameters` in `web/session.js`,
+  JVM-Seite in `Completer.java`, beschrieben in `docs/session.md`. Veröffentlicht und in
+  `PhiTux/brownie-ide` in Gebrauch.
   - Läuft über `javac` in derselben JVM auf einem eigenen Thread, auch während ein Programm läuft.
-  - Mit den Wasm-Dateien der veröffentlichten Seite unter Node bestanden: `session_test.js` samt
-    den Fällen in `tests/complete_cases.js`. Erste Anfrage 1,8 s, danach meist 50 bis 100 ms.
-  - Noch nicht in Actions gebaut.
+  - Unter Node: erste Anfrage 1,8 s, danach meist 50 bis 100 ms.
+- [ ] Etappe 5: JavaFX 27 aus OpenJFX (`27-ga`), beschrieben in `docs/windows.md`.
+  - Bau: `port/javafx/build.sh`, Ziel `//:javafx`. Der native Teil wird in `java.wasm` gelinkt.
+  - `tests/javafx_test.js` und alle übrigen Tests bestehen mit einem hier gebauten Wasm-JDK
+    unter Node. In Chromium zusätzlich geprüft: Menüs, Tabellen, Diagramme, Effekte, Dateidialog,
+    Ziehen und Ablegen, durchsichtige Fenster, Swing in JavaFX und umgekehrt.
+  - Download: `jdk.bundle.gz` 28,8 MB (vorher 25,0), `java.wasm` 7,7 MB (vorher 7,6).
+  - Chromium im Container: erstes Fenster nach dem Start der JVM rund 2 s, bei vielen
+    verschiedenen Steuerelementen 5 s, danach 0,1 bis 1 s. Ein Canvas mit 60 bewegten Kreisen
+    läuft mit 60 Bildern je Sekunde.
+  - Grenzen: siehe `docs/windows.md`, dazu keine verbundenen arabischen Schriftzeichen.
+  - Noch nicht in Actions gebaut. Firefox und Safari/iPad nicht geprüft.

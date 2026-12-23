@@ -17,6 +17,7 @@ bazel_dep(name = "rules_foreign_cc", version = "0.17.0")
 bazel_dep(name = "emsdk", version = "7.0.1")
 
 http_archive = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+http_file = use_repo_rule("@bazel_tools//tools/build_defs/repo:http.bzl", "http_file")
 
 # Toolchains. Emscripten (LLVM, binaryen, emscripten and its prebuilt system
 # libraries) comes from the emsdk module, which registers a C/C++ toolchain
@@ -51,6 +52,26 @@ http_archive(
     sha256 = "53eae070fbefbb649cce038eadb79f9a8e88750e3ba99cf2441413c44d33f67a",
     strip_prefix = "jdk27u-" + OPENJDK_COMMIT,
     urls = ["https://github.com/openjdk/jdk27u/archive/%s.tar.gz" % OPENJDK_COMMIT],
+)
+
+# JavaFX, with the wasm port's patches.
+http_archive(
+    name = "openjfx_src",
+    build_file = "//third_party/openjfx:openjfx_src.BUILD",
+    patch_args = ["-p1"],
+    patches = ["//third_party/openjfx:patches/0001-javafx-wasm.patch"],
+    sha256 = "7c8ec112b1959e659773605d51a960d8fb94edd856e98657f3c1b3081e4607b9",
+    strip_prefix = "jfx-27-ga",
+    urls = ["https://github.com/openjdk/jfx/archive/refs/tags/27-ga.tar.gz"],
+)
+
+# ANTLR, which JavaFX's build compiles its effects with, in the version that
+# JavaFX names. Nothing of it goes into the site.
+http_file(
+    name = "antlr4",
+    downloaded_file_path = "antlr4.jar",
+    sha256 = "6852386d7975eff29171dae002cc223251510d35f291ae277948f381a7b380b4",
+    urls = ["https://repo1.maven.org/maven2/org/antlr/antlr4/4.7.2/antlr4-4.7.2-complete.jar"],
 )
 
 # The boot JDK: Temurin of the same release, one per host. Each is a

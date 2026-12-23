@@ -25,7 +25,17 @@ final class Describe {
         out.put("modifiers", modifiers(c.getModifiers(), CLASS));
         out.put("superclass", c.getSuperclass() == null ? null : c.getSuperclass().getName());
         out.put("interfaces", Arrays.stream(c.getInterfaces()).map(Class::getName).toList());
+        // Its main method, if it has none, is JavaFX's.
+        if (isJavaFX(c) && !Modifier.isAbstract(c.getModifiers())) out.put("javafx", true);
         return out;
+    }
+
+    /** Whether it is a JavaFX application. */
+    static boolean isJavaFX(Class<?> c) {
+        for (Class<?> s = c; s != null; s = s.getSuperclass()) {
+            if (s.getName().equals("javafx.application.Application")) return true;
+        }
+        return false;
     }
 
     static Map<String, Object> full(Class<?> c) {

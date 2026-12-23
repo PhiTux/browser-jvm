@@ -90,7 +90,7 @@ public final class WasmToolkit extends LWToolkit {
     protected void platformRunMessage() {
         // Often while something changes, rarely when nothing does.
         int wait = quietRounds < 60 ? FRAME_MS : IDLE_MS;
-        if (WasmDisplay.nextEvent(event, wait)) {
+        if (WasmDisplay.nextEvent(WasmDisplay.AWT, event, wait)) {
             quietRounds = 0;
             dispatch(event);
         }
@@ -104,7 +104,7 @@ public final class WasmToolkit extends LWToolkit {
             return;
         }
         if (e[0] == WasmDisplay.PASTE) {
-            ((PageClipboard) getSystemClipboard()).fromPage(WasmDisplay.eventText());
+            ((PageClipboard) getSystemClipboard()).fromPage(WasmDisplay.eventText(WasmDisplay.AWT));
             return;
         }
         WasmWindow window = WasmWindow.byId(e[1]);
@@ -132,7 +132,7 @@ public final class WasmToolkit extends LWToolkit {
             case WasmDisplay.KEY ->
                 peer.notifyKeyEvent(e[2], when, e[5], e[3], (char) e[4], e[6], -1);
             case WasmDisplay.TYPED -> {
-                String text = WasmDisplay.eventText();
+                String text = WasmDisplay.eventText(WasmDisplay.AWT);
                 for (int i = 0; i < text.length(); i++) {
                     peer.notifyKeyEvent(KeyEvent.KEY_TYPED, when, 0, KeyEvent.VK_UNDEFINED, text.charAt(i),
                         KeyEvent.KEY_LOCATION_UNKNOWN, KeyEvent.VK_UNDEFINED);
@@ -145,6 +145,7 @@ public final class WasmToolkit extends LWToolkit {
             case WasmDisplay.CLOSE -> window.close();
             case WasmDisplay.RESHAPE -> window.reshape(e[2], e[3], e[4], e[5], false);
             case WasmDisplay.SET_STATE -> window.setWindowState(e[2]);
+            case WasmDisplay.LOST -> window.lost();
             default -> { }
         }
     }

@@ -12,7 +12,7 @@ title: A JVM that stays up
 const runtime = await loadRuntime();   // in Node: loadNodeRuntime("bazel-bin/site")
 const session = await JavaSession.start({
   runtime,
-  windows: new JavaWindows(),          // optional, in a page: shows AWT and Swing windows
+  windows: new JavaWindows(),          // optional, in a page: shows AWT, Swing and JavaFX windows
   jvmOptions: [],                      // optional, for the java command: ["-XX:-UseWasmJIT"]
   onOutput: (fd, bytes) => { /* what the project prints */ },
 });
@@ -34,12 +34,12 @@ All return promises.
 | :--- | :--- |
 | `compile(sources, { options })` | Compiles `{ path: text }`, all sources of the project. Gives `{ success, diagnostics, classFiles }`. |
 | `loadClasses(classFiles)` | Loads classes compiled earlier, `{ binary name: bytes }`. |
-| `listClasses()` | The project's classes: name, kind, modifiers, superclass, interfaces. |
+| `listClasses()` | The project's classes: name, kind, modifiers, superclass, interfaces, and `javafx: true` for a JavaFX application. |
 | `describeClass(name)` | The same with `constructors`, `methods` and `fields`. Takes JDK classes too. |
 | `complete(sources, file, offset)` | What can be written at a place in a source that is still being typed. See [Completion](#completion). |
 | `parameters(sources, file, offset)` | The call whose arguments that place is in. |
 | `construct(class, args, { signature })` | Creates an object. |
-| `invoke(target, method, args)` | Calls a method of an object, or a static one if `target` is a class name. |
+| `invoke(target, method, args)` | Calls a method of an object, or a static one if `target` is a class name. `main` of a [JavaFX](windows.md#javafx) application need not be declared. |
 | `inspect(target, { offset, limit })` | An object's fields with inherited and private ones, an array's elements, or a class's static fields. |
 | `release(object)` | Forgets an object, so that it can be collected. |
 | `reset()` | Drops all objects and static state, keeps the classes. |

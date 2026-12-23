@@ -4,6 +4,19 @@ AWT for a web page comes from port/awt/install.py, which adds
 src/java.desktop/emscripten. X11, GTK, CUPS, fontconfig and ALSA are left
 out, and fonts are added.
 
+diff --git a/make/CompileJavaModules.gmk b/make/CompileJavaModules.gmk
+--- a/make/CompileJavaModules.gmk
++++ b/make/CompileJavaModules.gmk
+@@ -110,7 +110,8 @@ $(eval $(call SetupJavaCompilation, $(MODULE), \
+     CLEAN := $(CLEAN), \
+     CLEAN_FILES := $(CLEAN_FILES), \
+     COPY := $(COPY), \
+-    DISABLED_WARNINGS := $(DISABLED_WARNINGS_java), \
++    DISABLED_WARNINGS := $(DISABLED_WARNINGS_java) \
++        $(if $(filter linux.emscripten, $(OPENJDK_TARGET_OS_ENV)), module), \
+     EXCLUDES := $(EXCLUDES), \
+     EXCLUDE_FILES := $(EXCLUDE_FILES), \
+     EXCLUDE_PATTERNS := -files, \
 diff --git a/make/autoconf/libraries.m4 b/make/autoconf/libraries.m4
 index cc5eb984e..066f5908c 100644
 --- a/make/autoconf/libraries.m4
@@ -56,6 +69,29 @@ index 553b1bc92..0733168ac 100644
  LEGAL_SUBDIRS += $(OPENJDK_TARGET_OS)/legal
  ifneq ($(OPENJDK_TARGET_OS), $(OPENJDK_TARGET_OS_TYPE))
    LEGAL_SUBDIRS += $(OPENJDK_TARGET_OS_TYPE)/legal
+diff --git a/make/common/modules/GensrcModuleInfo.gmk b/make/common/modules/GensrcModuleInfo.gmk
+--- a/make/common/modules/GensrcModuleInfo.gmk
++++ b/make/common/modules/GensrcModuleInfo.gmk
+@@ -70,6 +70,10 @@ MOD_FILES := $(wildcard $(foreach f, $(MOD_FILENAME), $(addsuffix /$(f), \
+ ifneq ($(MOD_FILES), )
+   # Only make this call if modification files are found for this module
+   ALL_MODULES := $(call FindAllModules)
++  # Built outside of this tree
++  ifeq ($(OPENJDK_TARGET_OS_ENV), linux.emscripten)
++    PORT_MODULES := javafx.graphics
++  endif
+ 
+   $(SUPPORT_OUTPUTDIR)/gensrc/$(MODULE)/module-info.java: \
+       $(firstword $(call FindAllModuleInfos, $(MODULE))) \
+@@ -82,7 +86,7 @@ ifneq ($(MOD_FILES), )
+ 		    $(if $(call equals, $(ALLOW_ABSOLUTE_PATHS_IN_OUTPUT), true), -d) \
+ 		    -o $@.tmp \
+ 		    --source-file $< \
+-		    --modules $(call CommaList, $(ALL_MODULES)) \
++		    --modules $(call CommaList, $(ALL_MODULES) $(PORT_MODULES)) \
+ 		    $(MOD_FILES)
+ 		$(MV) $@.tmp $@
+ 
 diff --git a/make/modules/java.desktop/Copy.gmk b/make/modules/java.desktop/Copy.gmk
 index 9acca9f68..e5bb5f60e 100644
 --- a/make/modules/java.desktop/Copy.gmk
@@ -81,7 +117,6 @@ index 9acca9f68..e5bb5f60e 100644
    LEGAL_EXCLUDES += jpeg.md
  endif
 diff --git a/make/modules/java.desktop/Java.gmk b/make/modules/java.desktop/Java.gmk
-index bab6186fb..7587672a7 100644
 --- a/make/modules/java.desktop/Java.gmk
 +++ b/make/modules/java.desktop/Java.gmk
 @@ -47,6 +47,12 @@ EXCLUDE_FILES += \

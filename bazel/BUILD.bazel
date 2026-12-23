@@ -2,7 +2,12 @@ load("@rules_python//python:defs.bzl", "py_binary")
 
 package(default_visibility = ["//visibility:public"])
 
-exports_files(["openjdk.sh", "serve.py"])
+exports_files([
+    "emscripten.sh",
+    "openjdk.sh",
+    "openjfx.sh",
+    "serve.py",
+])
 
 # Replaces @BUILD@ in the playground's index.html with a hash of what it loads.
 py_binary(
