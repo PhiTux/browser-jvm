@@ -196,4 +196,6 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     verschiedenen Steuerelementen 5 s, danach 0,1 bis 1 s. Ein Canvas mit 60 bewegten Kreisen
     läuft mit 60 Bildern je Sekunde.
   - Grenzen: siehe `docs/windows.md`, dazu keine verbundenen arabischen Schriftzeichen.
-  - Noch nicht in Actions gebaut. Firefox und Safari/iPad nicht geprüft.
+  - Der vollständige Bazel-Build samt Tests lief im Cloud-Container in 31 Minuten durch, mit
+    `autoconf`, `make` und `m4` aus Ubuntu statt von ftp.gnu.org. Noch nicht in Actions gebaut.
+  - Firefox und Safari/iPad nicht geprüft.
