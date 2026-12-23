@@ -4,9 +4,10 @@ browser-jvm is the real OpenJDK 27 compiled to WebAssembly. It runs `java`, `jav
 
 It is not a reimplementation in the style of CheerpJ, Doppio or TeaVM. The VM is HotSpot's Zero interpreter, the class library and tools are OpenJDK's, and the build is OpenJDK's own configure and make, targeting `wasm32-unknown-emscripten`. A few patches ([`third_party/openjdk/patches/`](third_party/openjdk/patches/)) teach OpenJDK the target, and C shims ([`port/shim/`](port/shim/)) supply the system calls Emscripten lacks.
 
-Playground: https://uhvesta.github.io/browser-jvm/playground/
+Playground: https://phitux.github.io/browser-jvm/playground/
+2nd Playground: https://phitux.github.io/browser-jvm/playground/session.html
 
-Full documentation: https://uhvesta.github.io/browser-jvm/docs/
+Full documentation: https://phitux.github.io/browser-jvm/docs/
 
 ## Example
 
