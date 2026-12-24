@@ -126,7 +126,9 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
 
 ## Arbeitsweise
 
-- Pro Etappe ein Branch, `main` bleibt lauffähig.
+- `main` bleibt lauffähig. Getestete Änderungen gehen direkt auf `main`, ohne Pull Request
+  (vom Projektinhaber erlaubt). Vorher `origin/main` holen, nie mit Force pushen.
+- Jeder Push auf `main` startet den Build in Actions neu und bricht einen laufenden ab.
 - Schnelle Iteration am Port: `port/build.sh` direkt mit dauerhaftem Build-Verzeichnis
   aufrufen, siehe `docs/building.md`.
 - Nur als erledigt melden, was tatsächlich ausgeführt wurde.
