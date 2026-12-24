@@ -237,7 +237,7 @@ public class JitCheck {
         return r;
     }
     static void lines(Throwable t) {
-        for (StackTraceElement e : t.getStackTrace()) if (e.getClassName().equals("JitCheck")) mix(e.getMethodName() + e.getLineNumber());
+        for (StackTraceElement e : t.getStackTrace()) if (e.getClassName().startsWith("JitCheck")) mix(e.getMethodName() + e.getLineNumber());
     }
     static int endless(int n) { return endless(n + 1) + 1; }
     static void exceptions() { for (int i = 0; i < 12; i++) mix(caught(i)); }
@@ -262,7 +262,17 @@ public class JitCheck {
     // ---- garbage collection ----
     static class Node { Node left, right; int v; Object[] data; Node(int d) { v = d; if (d > 0) { left = new Node(d - 1); data = new Object[] { left, new int[d], "n" + d }; right = new Node(d - 1); } } int sum() { return v + (left == null ? 0 : left.sum() + right.sum() + ((int[]) data[1]).length + data[2].toString().length()); } }
     static Object[] old = new Object[64];
+    // Short arrays are allocated in compiled code.
+    static int shortArrays(int n) {
+        byte[] b = new byte[n]; char[] c = new char[n / 2 + 1]; int[] i = new int[n % 40]; long[] l = new long[n % 70]; Object[] o = new Object[n % 9]; String[][] s = new String[n % 5][]; double[] one = new double[1];
+        int r = b.length + c.length * 3 + i.length * 5 + l.length * 7 + o.length * 11 + s.length * 13 + b.getClass().hashCode() * 0;
+        for (byte x : b) r += x; for (char x : c) r += x; for (int x : i) r += x; for (long x : l) r += (int) x; for (Object x : o) r += x == null ? 1 : 1000;
+        if (n > 0) { b[n - 1] = 3; c[n / 2] = 'x'; } if (l.length > 0) l[l.length - 1] = -1; if (o.length > 0) o[o.length - 1] = s; one[0] = n;
+        try { int[] none = new int[5 - n]; r += none.length; } catch (NegativeArraySizeException e) { r += e.getMessage().hashCode(); }
+        return r + (o.length > 0 ? ((String[][]) o[o.length - 1]).length : 0) + (int) one[0] + o.getClass().getName().length() + s.getClass().getName().length();
+    }
     static void garbage(int round) {
+        for (int n = 0; n < 1100; n += n < 80 ? 1 : 37) mix(shortArrays(n));
         Node n = new Node(6);
         old[round & 63] = n;
         if (round % 8 == 0) System.gc();
@@ -328,6 +338,77 @@ public class JitCheck {
         return b;
     }
 
+    // ---- small methods that go into their callers ----
+    static class Shade {
+        int value; byte tiny; boolean flag; char sign; short part; long wide; double real; Object any; int[] data = { 3, 1, 4, 1, 5 };
+        static int count; Shade next;
+        Shade(int v) { value = v; tiny = (byte) v; flag = (v & 3) == 1; sign = (char) v; part = (short) v; wide = v * 0x100000001L; real = v / 8.0; any = v % 5 == 0 ? null : "s" + v; }
+        int get() { return value; }
+        int high() { return get() >> 16 & 255; }
+        int low() { return get() & 255; }
+        int sum(int a, long b, double c) { return (int) (a * b + c) + low() - high(); }
+        byte cut(int v) { return (byte) v; }
+        char letter(int v) { return (char) (v + sign); }
+        boolean both(boolean o) { return flag && o; }
+        long widen(long w) { long r = w; r += wide; r ^= value; return r; }
+        double pick(double d) { return d > real ? d : real; }
+        int limit(int v) { if (v < 0) return 0; if (v > 255) return 255; return v; }
+        int steps(int v) { int a = v; a += 3; int b = a * 2; a = b - v; b++; return a * 31 + b; }
+        int at(int i) { if (i < 0) throw new IllegalArgumentException("negative " + i); return data[i]; }
+        int part(int a, int b) { return a / b + a % b; }
+        String text() { return (String) any; }
+        void put(int v) { value = v; }
+        void put2(int v, Object o) { any = o; value = v; count++; }
+        void store(int i, int v) { data[i] = v; }
+        int bump() { return count++; }
+        void late(Shade o) { value++; o.value++; }
+        int deep(int v) { return v > 3 ? next.low() + v : next.next.get() - v; }
+        Object same(Object o) { return o; }
+        static int zero(Shade s) { return s == null ? -1 : s.value; }
+        static int read(Shade s) { return s.value; }
+    }
+    static class Darker extends Shade {
+        Darker(int v) { super(v); }
+        int get() { return value / 2; }
+        int limit(int v) { return super.limit(v) - 1; }
+        void put(int v) { super.put(v + 1); }
+    }
+    static int[] few = new int[3];
+    static int small(Shade s, int i) {
+        int r = s.low() + s.high() * 3 + s.sum(i, i * 5L, i / 3.0) + s.cut(i * 77) + s.letter(i) + (s.both(i % 2 == 0) ? 9 : 4);
+        r = r * 31 + (int) s.widen(i) + (int) s.pick(i) + s.limit(i * 9 - 200) + s.steps(i);
+        s.put(s.value + 1); s.put2(s.value ^ i, i % 2 == 0 ? "e" + i : null); s.store(i % 5, r);
+        r = r * 31 + s.bump() + s.at(i % 5) + s.deep(i % 7) + Shade.zero(i % 3 == 0 ? null : s) + s.part(r, i + 1);
+        // What is on the stack and in locals has to survive a garbage collection in one of the calls.
+        Object mine = "m" + i;
+        r += mix2(s.same(mine), s.text(), new int[20], s.same(s)) + s.low();
+        return r + mine.hashCode();
+    }
+    static int mix2(Object a, Object b, int[] c, Object d) { return a.hashCode() + (b == null ? 1 : b.hashCode()) + c.length + ((Shade) d).get(); }
+    static int failing(Shade s, int i) {
+        int done = 0;
+        try {
+            done = 1; if (i % 11 == 3) Shade.read(null);
+            done = 2; s.at(i % 11 - 1);
+            done = 3; s.part(5, i % 7);
+            done = 4; s.late(i % 5 == 1 ? null : s);
+            done = 5; s.store(i % 6, i);
+            done = 6; if (i % 13 == 1) s.put2(1, s.same(3)); s.text();
+            done = 7;
+        } catch (RuntimeException e) { lines(e); s.any = null; }
+        return done * 100 + s.value;
+    }
+    static void inlined() {
+        Shade a = new Shade(0x123456), b = new Darker(0x654321), c = new Shade(77);
+        a.next = b; b.next = c; c.next = a;
+        for (int i = 0; i < 300; i++) {
+            mix(small(i % 3 == 0 ? a : i % 3 == 1 ? b : c, i));
+            mix(failing(i % 2 == 0 ? a : b, i));
+        }
+        mix(a.value + b.value + Shade.count);
+        Shade.count = 0;
+    }
+
     static void part(String name) { System.out.println(name + " " + Long.toHexString(hash)); hash = 1; }
 
     public static void main(String[] args) throws Exception {
@@ -342,6 +423,7 @@ public class JitCheck {
         for (int i = 0; i < ROUNDS; i++) atomics();          part("atomics");
         threads();                                           part("threads");
         mix(loops(30000));                                   part("loops");
+        for (int i = 0; i < ROUNDS / 2; i++) inlined();      part("inlined");
         for (int i = 0; i < 2; i++) try { endless(0); } catch (StackOverflowError e) { mix("overflow"); }
         part("overflow");
     }

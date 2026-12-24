@@ -206,3 +206,14 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     ein Programm lief, machte diese Klassen bis zum Neustart der JVM unbrauchbar. Die Session
     startet JavaFX jetzt vor dem Code eines Projekts, das es benutzt (`JavaFX.java`).
   - Firefox und Safari/iPad nicht geprüft.
+- [x] Tempo und Speicher, Anlass war ein Bildbearbeitungsprojekt des Projektinhabers (JavaFX,
+  ein `Color`-Objekt je Pixel). Beschrieben in `docs/jit.md`, dazu Patch 0006.
+  - Der JIT bettet kleine Methoden ein und legt kurze Arrays selbst an. JNI-Feldzugriffe und
+    geordnete Lesezugriffe kommen ohne volle Speicherbarrieren aus. Der Heap wird aufgeräumt,
+    bevor er wächst.
+  - Messwerte im Cloud-Container, vorher → jetzt. Node, Bild 1000×667: Drehen 1,0 → 0,7 s,
+    Weichzeichnen 2,9 → 0,8 s. Projekt erneut übersetzen 2,4 → 1,5 s. Chromium,
+    fortlaufend Bilder bearbeiten: im Mittel 1,4 → 0,55 s je Schritt. Der Tab stieg vorher in
+    vier Minuten auf 1,5 GB, jetzt bleibt er ab etwa 30 s bei 1,1 GB (96 s lang gemessen).
+  - Der vom Projektinhaber gemeldete Absturz des ganzen Tabs ließ sich nicht nachstellen.
+    Vermutet wird der Speicher.

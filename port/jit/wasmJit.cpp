@@ -486,7 +486,8 @@ class WasmCompiler {
   bool _returns_directly;     // else the interpreter executes the return
   const char* _failure;
 
-  List<byte_t> _raw;          // opcodes as they were when compilation began
+  List<byte_t> _own_raw;      // opcodes as they were when compilation began
+  byte_t* _raw;               // the same, or those of the method that is being inlined
   List<byte_t> _leader;       // 1: a block starts here
   List<byte_t> _exit;         // 1: left to the interpreter
   List<int> _block_at;
@@ -519,6 +520,23 @@ class WasmCompiler {
   Block* _block;
   bool _ended;                // the block's rest is unreachable
 
+  // The method that is being inlined, if any.
+  static const int slow_label = 0x40000000;  // and after it, where methods end
+  static const int max_inline_depth = 6;
+  static const int max_inline_size = 70;     // bytes of a method
+  static const int max_inline_work = 160;    // bytecodes for one call
+  static const int max_inline_total = 3000;  // and for a whole compilation
+  static const int inline_stack = 64;        // slots that the frame does not have
+  int _inline_depth, _inline_work, _inline_total;
+  bool _inline_failed;
+  bool _stored;               // it has changed something on this path
+  bool _return_stored;        // or on one that returned
+  int _returns, _result;
+  BasicType _result_type;
+  List<Value>* _inline_locals;
+  List<int> _inline_pool[type_count];
+  int _inline_used[type_count];
+
   // ---- bytecodes ----
   address at(int bci) const { return _base + bci; }
   Bytecodes::Code raw(int bci) { return (Bytecodes::Code) _raw[bci]; }
@@ -540,7 +558,7 @@ class WasmCompiler {
   void i64(int64_t v) { op(op_i64_const); _code.signed_leb(v); }
   void access(int o, int offset, int align = 2) { op(o); _code.unsigned_leb(align); _code.unsigned_leb(offset); }
   void atomic(int o, int offset, int align) { op(op_atomic); access(o, offset, align); }
-  void begin(int o, int type = 0x40) { op(o); op(type); _labels.add(no_label); }
+  void begin(int o, int type = 0x40, int label = no_label) { op(o); op(type); _labels.add(label); }
   void otherwise() { op(op_else); }
   void end() { op(op_end); _labels.truncate(_labels.length() - 1); }
   void branch(int o, int label) { op_index(o, label_depth(label)); }
@@ -602,7 +620,12 @@ class WasmCompiler {
 
   // ---- leaving ----
   void leave(int bci, bool count = false);
-  void leave_if() { begin(op_if); leave(_bci); end(); }
+  void leave_if() {
+    if (_inline_depth > 0) return slow(op_br_if);
+    begin(op_if);
+    leave(_bci);
+    end();
+  }
   void check_exception() { begin(op_if); i32(WasmJit::exception); op(op_return); end(); }
   void null_check(int depth);
 
@@ -654,6 +677,21 @@ class WasmCompiler {
   void return_value();
   void stack_op();
 
+  // ---- small methods in their callers ----
+  bool is_small(Method* callee);
+  Method* declared_target(int vtable_index);
+  void load_target(const Value& receiver, int vtable_index);
+  bool inline_small(Method* callee, int parameters, int tos, int vtable_index);
+  bool inline_method(Method* callee, int parameters, int vtable_index);
+  void inline_path(int bci, int bottom);
+  bool inline_invoke();
+  void inline_return();
+  void slow(int branch_op);
+  int inline_local(int type) {
+    if (_inline_used[type] == _inline_pool[type].length()) _inline_pool[type].add(new_local(type));
+    return _inline_pool[type][_inline_used[type]++];
+  }
+
   static int type_of(int tos) {
     switch (tos) {
       case ltos: return L;
@@ -677,9 +715,11 @@ class WasmCompiler {
 
 WasmCompiler::WasmCompiler(Method* method, WasmEntry* entry)
   : _method(method), _pool(method->constants()), _cache(method->constants()->cache()), _entry(entry),
-    _base(method->code_base()), _size(method->code_size()), _failure(nullptr), _blocks(nullptr), _block_count(0),
+    _base(method->code_base()), _size(method->code_size()), _failure(nullptr), _raw(nullptr), _blocks(nullptr), _block_count(0),
     _thread(0), _sb(0), _depth(0), _available(0), _killed(0), _gen_use(0), _non_null(0), _object_vars(0),
-    _this_is_constant(!method->is_static()), _bci(0), _next(0), _block(nullptr), _ended(false) {
+    _this_is_constant(!method->is_static()), _bci(0), _next(0), _block(nullptr), _ended(false),
+    _inline_depth(0), _inline_work(0), _inline_total(0), _inline_failed(false), _stored(false), _return_stored(false),
+    _returns(0), _result(0), _result_type(T_VOID), _inline_locals(nullptr) {
   _returns_directly = entry->bci == 0 && !method->has_monitors();
   for (int i = 0; i < type_count; i++) _temps_used[i] = 0;
   for (int i = 0; i < helper_count; i++) _helper_index[i] = -1;
@@ -896,6 +936,7 @@ void WasmCompiler::load_variables(Vars vars) {
 }
 
 void WasmCompiler::load_local(int slot, int type) {
+  if (_inline_depth > 0) return push_value((*_inline_locals)[slot]);
   int id = variable(slot, type);
   bool non_null = type == A && ((_non_null & bit(id)) != 0 || (slot == 0 && _this_is_constant));
   if (bit(id) == 0) {
@@ -921,6 +962,18 @@ void WasmCompiler::load_local(int slot, int type) {
 }
 
 void WasmCompiler::store_local(int slot, int type) {
+  if (_inline_depth > 0) {
+    Value v = pop();
+    if (v.kind != Value::constant) {
+      // Not where another value of the expression stack may go.
+      use(v);
+      v.kind = Value::local;
+      v.index = inline_local(type);
+      set(v.index);
+    }
+    (*_inline_locals)[slot] = v;
+    return;
+  }
   int id = variable(slot, type);
   int local = _var_local[id];
   Value v = pop();
@@ -955,6 +1008,7 @@ void WasmCompiler::increment(int slot, int by) {
 // ---- leaving ----
 
 void WasmCompiler::leave(int bci, bool count) {
+  if (_inline_depth > 0) return slow(op_br);
   write_state(bci, false);
   if (count) {
     i32(&_entry->exits);
@@ -975,6 +1029,14 @@ void WasmCompiler::null_check(int depth) {
   op(op_i32_eqz);
   leave_if();
   v.non_null = true;
+  if (_inline_depth > 0) {
+    // Only for the method: its caller may have passed null.
+    for (int i = 0; v.kind == Value::local && i < _inline_locals->length(); i++) {
+      Value& l = (*_inline_locals)[i];
+      if (l.type == A && l.kind == Value::local && l.index == v.index) l.non_null = true;
+    }
+    return;
+  }
   if (v.kind != Value::local) return;
   for (int i = 0; i < _stack.length(); i++) {
     if (_stack[i].kind == Value::local && _stack[i].index == v.index) _stack[i].non_null = true;
@@ -1047,7 +1109,8 @@ static bool is_if(Bytecodes::Code c) {
 }
 
 bool WasmCompiler::find_blocks() {
-  _raw.fill(_size, 0);
+  _own_raw.fill(_size, 0);
+  _raw = _own_raw.data();
   _leader.fill(_size + 1, 0);
   _exit.fill(_size, 0);
   _block_at.fill(_size + 1, -1);
@@ -1832,6 +1895,7 @@ void WasmCompiler::after_call(int parameters, int tos) {
 // Unsafe's native methods that access memory. The address is that of an object
 // and an offset, or of no object and the whole address.
 bool WasmCompiler::inline_unsafe(Method* callee) {
+  if (_inline_depth > 0) return false;  // see slow()
   int tos;
   bool is_put = false, is_volatile = false, is_exchange = false;
   switch (callee->intrinsic_id()) {
@@ -2012,6 +2076,8 @@ void WasmCompiler::invoke() {
     callee = entry->method();
     if (inline_call(callee, parameters)) return;
   }
+  if (WasmJITInline && c != Bytecodes::_invokeinterface &&
+      inline_small(callee, parameters, tos, callee == nullptr ? entry->table_index() : -1)) return;
   write_state(_bci, true);
   if (c == Bytecodes::_invokeinterface) {
     int result = temp(I);
@@ -2030,17 +2096,308 @@ void WasmCompiler::invoke() {
     if (callee != nullptr) {
       i32(callee);
     } else {
-      get(_sb);
-      access(op_i32_load, stack_offset(_depth - parameters));
-      access(op_i32_load, oopDesc::klass_offset_in_bytes());
-      access(op_i32_load, in_bytes(Klass::vtable_start_offset()) +
-                          entry->table_index() * vtableEntry::size_in_bytes() +
-                          in_bytes(vtableEntry::method_offset()));
+      Value receiver = { A, Value::memory, true, true, 0, _depth - parameters, 0 };
+      load_target(receiver, entry->table_index());
     }
     call(help_call);
     check_exception();
   }
   after_call(parameters, tos);
+}
+
+// ---- small methods ---------------------------------------------------------
+
+// A call becomes
+//
+//   block end
+//     block slow
+//       the method's code, with "set the result, br end" where it returns
+//     end
+//     the ordinary call
+//   end
+//
+// The method's code has no frame and no safepoint. Where it meets something
+// that it cannot do, or that throws an exception, it goes to the ordinary
+// call, which begins again. By then it must not have changed anything; where
+// it would have, the method is not inlined. Its branches only go forward, and
+// what follows a branch is there once for each side.
+
+void WasmCompiler::slow(int branch_op) {
+  if (_stored) _inline_failed = true;
+  branch(branch_op, slow_label);
+}
+
+bool WasmCompiler::is_small(Method* callee) {
+  if (callee == nullptr || callee->is_native() || callee->is_abstract() || callee->is_synchronized() ||
+      callee->has_exception_handler() || callee->has_monitors() || callee->code_size() > max_inline_size) {
+    return false;
+  }
+  InstanceKlass* holder = callee->method_holder();
+  if (!holder->is_linked() || callee->constants()->cache() == nullptr) return false;
+  if (callee->is_static() && !holder->is_initialized()) return false;
+  if (callee->is_object_initializer() && holder->super() == nullptr) return false;  // see inline_call
+  return _depth + callee->max_stack() <= _method->max_stack() + inline_stack;
+}
+
+// What a virtual call reaches if the receiver's class does not override it.
+Method* WasmCompiler::declared_target(int vtable_index) {
+  ResolvedMethodEntry* entry = _cache->resolved_method_entry_at(cache_index(_bci));
+  int index = _pool->uncached_klass_ref_index_at(entry->constant_pool_index());
+  if (!_pool->tag_at(index).is_klass()) return nullptr;
+  Klass* klass = _pool->resolved_klass_at(index);
+  if (!klass->is_instance_klass() || vtable_index >= klass->vtable_length()) return nullptr;
+  return klass->method_at_vtable(vtable_index);
+}
+
+void WasmCompiler::load_target(const Value& receiver, int vtable_index) {
+  use(receiver);
+  access(op_i32_load, oopDesc::klass_offset_in_bytes());
+  access(op_i32_load, in_bytes(Klass::vtable_start_offset()) + vtable_index * vtableEntry::size_in_bytes() +
+                      in_bytes(vtableEntry::method_offset()));
+}
+
+// Gives whether the call is done. A vtable_index of -1: always this method.
+bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vtable_index) {
+  if (vtable_index >= 0) callee = declared_target(vtable_index);
+  if (!is_small(callee) || _inline_total > max_inline_total) return false;
+
+  // The ordinary call takes the arguments from the stack, so they stay there.
+  int first = _stack.length();
+  for (int n = parameters; n > 0; ) {
+    Value& v = _stack[--first];
+    n -= slots(v.type);
+    if (v.kind != Value::memory) continue;
+    int local = temp(v.type);
+    use(v);
+    set(local);
+    v.kind = Value::local;
+    v.index = local;
+  }
+  Value arguments[256];
+  int count = _stack.length() - first, depth = _depth;
+  for (int i = 0; i < count; i++) arguments[i] = _stack[first + i];
+  int code_length = _code.length(), labels = _labels.length();
+  int result = tos == vtos ? 0 : temp(type_of(tos));
+  _inline_failed = _stored = false;
+  _inline_work = 0;
+  for (int i = 0; i < type_count; i++) _inline_used[i] = 0;
+
+  begin(op_block, 0x40, slow_label + 1);
+  begin(op_block, 0x40, slow_label);
+  bool done = inline_method(callee, parameters, vtable_index);
+  _inline_total += _inline_work;
+  if (done) {
+    if (tos != vtos) {
+      pop_use();
+      set(result);
+    }
+    branch(op_br, slow_label + 1);
+    end();
+  } else {
+    _code.truncate(code_length);
+    _labels.truncate(labels);
+  }
+  // Back to before the call.
+  _stack.truncate(first);
+  for (int i = 0; i < count; i++) _stack.add(arguments[i]);
+  _depth = depth;
+  if (!done) return false;
+
+  write_state(_bci, false);
+  get(0);
+  if (vtable_index < 0) i32(callee); else load_target(_stack[first], vtable_index);
+  call(help_call);
+  check_exception();
+  while (parameters > 0) parameters -= slots(pop().type);
+  if (tos != vtos) {
+    push_memory(type_of(tos));
+    pop_use();
+    set(result);
+  }
+  reload();
+  end();
+  if (tos != vtos) {
+    get(result);
+    push(type_of(tos));
+  }
+  return true;
+}
+
+// The method's code, with the arguments on the stack. They make way for the
+// result. False: the ordinary call has to do it.
+bool WasmCompiler::inline_method(Method* callee, int parameters, int vtable_index) {
+  int first = _stack.length();
+  for (int n = parameters; n > 0; ) n -= slots(_stack[--first].type);
+  if (vtable_index >= 0) {
+    load_target(_stack[first], vtable_index);
+    i32(callee);
+    op(op_i32_ne);
+    slow(op_br_if);
+  }
+
+  // This now is the method.
+  ConstantPool* pool = _pool;
+  ConstantPoolCache* cache = _cache;
+  address base = _base;
+  byte_t* caller_raw = _raw;
+  List<Value>* caller_locals = _inline_locals;
+  int bci = _bci, next = _next, returns = _returns, caller_result = _result, depth = _depth;
+  bool return_stored = _return_stored;
+  BasicType caller_type = _result_type;
+
+  List<byte_t> raw;
+  List<Value> locals;
+  Value none = {};
+  locals.fill(callee->max_locals() + 1, none);
+  int slot = 0;
+  for (int i = first; i < _stack.length(); i++) {
+    Value v = _stack[i];
+    v.in_memory = false;
+    if (slot == 0 && !callee->is_static()) v.non_null = true;
+    locals[slot] = v;
+    slot += slots(v.type);
+  }
+  for (int i = 0; i < callee->code_size(); i++) raw.add(callee->code_base()[i]);
+  _pool = callee->constants();
+  _cache = _pool->cache();
+  _base = callee->code_base();
+  _raw = raw.data();
+  _inline_locals = &locals;
+  _result_type = callee->result_type();
+  int type = type_of(as_TosState(_result_type));
+  _result = _result_type == T_VOID ? 0 : inline_local(type);
+  _returns = 0;
+  _return_stored = false;
+  _inline_depth++;
+  begin(op_block, 0x40, slow_label + 1 + _inline_depth);
+  inline_path(0, _stack.length());
+  end();
+  _inline_depth--;
+  bool done = !_inline_failed && _returns > 0;
+  _stack.truncate(first);
+  _depth = depth - parameters;
+  if (done && _result_type != T_VOID) push_local(type, _result, false);
+
+  _stored = _return_stored;
+  _pool = pool;
+  _cache = cache;
+  _base = base;
+  _raw = caller_raw;
+  _inline_locals = caller_locals;
+  _bci = bci;
+  _next = next;
+  _returns = returns;
+  _result = caller_result;
+  _return_stored = return_stored;
+  _result_type = caller_type;
+  return done;
+}
+
+void WasmCompiler::inline_return() {
+  if (_result_type != T_VOID) {
+    pop_use();
+    switch (_result_type) {
+      case T_BOOLEAN: i32(1); op(op_i32_and); break;
+      case T_BYTE:    op(op_i32_extend8); break;
+      case T_SHORT:   op(op_i32_extend16); break;
+      case T_CHAR:    i32(0xffff); op(op_i32_and); break;
+      default: break;
+    }
+    set(_result);
+  }
+  _returns++;
+  _return_stored |= _stored;
+  branch(op_br, slow_label + 1 + _inline_depth);
+}
+
+// From this bytecode to all ends. The method's expression stack begins at
+// `bottom` in _stack.
+void WasmCompiler::inline_path(int bci, int bottom) {
+  while (!_inline_failed) {
+    if (++_inline_work > max_inline_work) {
+      _inline_failed = true;
+      return;
+    }
+    _bci = bci;
+    _next = bci + length_at(bci);
+    Bytecodes::Code c = code(bci);
+    if (must_exit(bci)) return slow(op_br);
+    if (is_return(c)) return raw(bci) == Bytecodes::_return_register_finalizer ? slow(op_br) : inline_return();
+    if (is_goto(c) || is_if(c)) {
+      int target = bci + (c == Bytecodes::_goto_w ? s4(bci + 1) : s2(bci + 1));
+      if (target <= bci) return slow(op_br);
+      if (is_goto(c)) {
+        bci = target;
+        continue;
+      }
+      condition();
+      List<Value> stack, locals;
+      for (int i = bottom; i < _stack.length(); i++) stack.add(_stack[i]);
+      locals.add_all(*_inline_locals);
+      int depth = _depth;
+      bool stored = _stored;
+      begin(op_if);
+      inline_path(target, bottom);
+      end();
+      _stack.truncate(bottom);
+      _stack.add_all(stack);
+      _inline_locals->clear();
+      _inline_locals->add_all(locals);
+      _depth = depth;
+      _stored = stored;
+      bci = bci + length_at(bci);
+      continue;
+    }
+    switch (c) {
+      case Bytecodes::_invokevirtual: case Bytecodes::_invokespecial: case Bytecodes::_invokestatic:
+        if (!inline_invoke()) return;
+        break;
+      case Bytecodes::_invokeinterface: case Bytecodes::_invokedynamic:
+      case Bytecodes::_new: case Bytecodes::_newarray: case Bytecodes::_anewarray:
+      case Bytecodes::_monitorenter: case Bytecodes::_monitorexit:
+      case Bytecodes::_tableswitch: case Bytecodes::_lookupswitch: case Bytecodes::_wide:
+        return slow(op_br);
+      case Bytecodes::_putfield: case Bytecodes::_putstatic:
+      case Bytecodes::_iastore: case Bytecodes::_lastore: case Bytecodes::_fastore: case Bytecodes::_dastore:
+      case Bytecodes::_aastore: case Bytecodes::_bastore: case Bytecodes::_castore: case Bytecodes::_sastore:
+        instruction();
+        _stored = true;
+        break;
+      default:
+        instruction();
+    }
+    bci = _next;
+  }
+}
+
+// A call in a method that is being inlined. False: the path ends here.
+bool WasmCompiler::inline_invoke() {
+  Bytecodes::Code c = code(_bci);
+  ResolvedMethodEntry* entry = _cache->resolved_method_entry_at(cache_index(_bci));
+  if (raw(_bci) == Bytecodes::_invokehandle) {
+    slow(op_br);
+    return false;
+  }
+  int parameters = entry->number_of_parameters();
+  if (c != Bytecodes::_invokestatic) {
+    int above = parameters - 1, receiver = 0;
+    while (above > 0) above -= slots(peek(receiver++).type);
+    null_check(receiver);
+  }
+  Method* callee;
+  int vtable_index = -1;
+  if (c != Bytecodes::_invokevirtual || entry->is_vfinal()) {
+    callee = entry->method();
+    if (inline_call(callee, parameters)) return true;
+  } else {
+    vtable_index = entry->table_index();
+    callee = declared_target(vtable_index);
+  }
+  if (_inline_depth == max_inline_depth || !is_small(callee)) {
+    slow(op_br);
+    return false;
+  }
+  return inline_method(callee, parameters, vtable_index);
 }
 
 // ---- objects ----
@@ -2121,17 +2478,82 @@ void WasmCompiler::allocate() {
 
 void WasmCompiler::allocate_array() {
   bool objects = code(_bci) == Bytecodes::_anewarray;
+  BasicType element = objects ? T_OBJECT : (BasicType) *at(_bci + 1);
+  Klass* klass = objects ? _pool->resolved_klass_at(u2_at(_bci + 1))->array_klass_or_null()
+                         : Universe::typeArrayKlass(element);
   int result = temp(A);
-  write_state(_bci, true);
+  int length = in_local(peek(0));
+  bool fast = UseTLAB && klass != nullptr;
+  if (fast) {
+    // Short ones here, as the allocator would.
+    const int max_bytes = 512;
+    int shift = exact_log2(type2aelembytes(element));
+    int base = arrayOopDesc::base_offset_in_bytes(element), at = oopDesc::header_size() * HeapWordSize;
+    int top = temp(I), p = temp(I);
+    begin(op_block);
+    begin(op_block);
+    get(length);
+    i32(max_bytes >> shift);
+    op(op_i32_gt_u);
+    op_index(op_br_if, 0);
+    get(_thread);
+    access(op_i32_load, in_bytes(JavaThread::tlab_top_offset()));
+    tee(result);
+    get(length);
+    i32(shift);
+    op(op_i32_shl);
+    i32(base + MinObjAlignmentInBytesMask);
+    op(op_i32_add);
+    i32(~MinObjAlignmentInBytesMask);
+    op(op_i32_and);
+    op(op_i32_add);
+    tee(top);
+    get(_thread);
+    access(op_i32_load, in_bytes(JavaThread::tlab_end_offset()));
+    op(op_i32_gt_u);
+    op_index(op_br_if, 0);
+    get(_thread);
+    get(top);
+    access(op_i32_store, in_bytes(JavaThread::tlab_top_offset()));
+    get(result);
+    set(p);
+    begin(op_loop);
+    get(p);
+    i64(0);
+    access(op_i64_store, at);
+    get(p);
+    i32(8);
+    op(op_i32_add);
+    tee(p);
+    i32(at);
+    op(op_i32_add);
+    get(top);
+    op(op_i32_lt_u);
+    op_index(op_br_if, 0);
+    end();
+    get(result);
+    i32((int) markWord::prototype().value());
+    access(op_i32_store, oopDesc::mark_offset_in_bytes());
+    get(result);
+    i32(klass);
+    access(op_i32_store, oopDesc::klass_offset_in_bytes());
+    get(result);
+    get(length);
+    access(op_i32_store, arrayOopDesc::length_offset_in_bytes());
+    op_index(op_br, 1);
+    end();
+  }
+  write_state(_bci, false);
   get(0);
-  i32(objects ? u2_at(_bci + 1) : *at(_bci + 1));
-  use(peek(0));
+  i32(objects ? u2_at(_bci + 1) : *this->at(_bci + 1));
+  get(length);
   call(objects ? help_anewarray : help_newarray);
   tee(result);
   op(op_i32_eqz);
   check_exception();
+  reload();
+  if (fast) end();
   pop();
-  after_safepoint();
   get(result);
   push(A, true);
 }
@@ -2542,7 +2964,7 @@ bool WasmCompiler::compile() {
   if (_size > max_code_size) return fail("too large");
   if (!find_blocks() || !order_blocks()) return false;
   int max_locals = _method->max_locals() + 1;
-  _stack_local.fill((_method->max_stack() + 2) * type_count, 0);
+  _stack_local.fill((_method->max_stack() + 2 + inline_stack) * type_count, 0);
   _java_local.fill((max_locals + 1) * type_count, -1);
   _thread = new_local(I);
   _sb = new_local(I);
