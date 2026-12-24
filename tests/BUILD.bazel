@@ -29,6 +29,7 @@ js_test(
     ],
     data = [
         "JitCheck.java",
+        "small_stack.js",
         "//:site",
         "//port:run_node",
     ],

@@ -222,3 +222,15 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - `compile` legt sie dort ab wie BlueJ, `readFiles` lässt sie weg. Mit `loadClasses` geladene
     Klassen (Tests) kommen nicht in den Ordner.
   - Mit dem Projekt in Chromium geprüft. 68 Klassen zu übersetzen dauert nicht messbar länger.
+- [x] Methodenaufrufe und tiefe Rekursion, Anlass war der Sortiervergleich des Projektinhabers.
+  Beschrieben in `docs/jit.md`, Patch 0005.
+  - Übersetzte Methoden rufen einander direkt auf, auch über Interfaces und in Lambdas. Eine
+    lange Schleife wechselt nach kurzer Zeit in den schnelleren Code des Browsers.
+  - Messwerte in Chromium im Cloud-Container, vorher → jetzt, bester von mehreren Läufen:
+    Bubblesort (5.000) 19 → 17 ms, erster Lauf 62 → 33 ms. Quicksort (1 Mio.) 139 → 111 ms,
+    Mergesort (1 Mio.) 184 → 168 ms. Listen und Maps 231 → 86 ms, Streams 78 → 46 ms, viele
+    kleine Objektmethoden 42 → 19 ms. Natives Java dort: 13, 87, 102, 29, 1, 2 ms.
+  - Dabei behoben: Endlose oder tiefe Rekursion (ab etwa 1.000 Aufrufen) beendete in Chromium die
+    ganze JVM, weil ein Worker nur 500 KB Stack hat. Jetzt kommt ein `StackOverflowError`.
+    Grenze: je nach Methode rund 600 bis 1.700 Aufrufe tief, in BlueJ sind es viel mehr.
+  - Firefox und Safari/iPad nicht geprüft.

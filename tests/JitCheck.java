@@ -409,6 +409,100 @@ public class JitCheck {
         Shade.count = 0;
     }
 
+    // What a call reaches: remembered classes that change, and Object's,
+    // default and private methods through an interface.
+    interface Face { int area(int k); default int twice(int k) { return 2 * area(k) + own(); } private int own() { return hashCode() & 3; } }
+    interface Label { String name(); }
+    static class Square implements Face, Label {
+        public int area(int k) { return k * k; }
+        public String name() { return "square"; }
+        public int hashCode() { return 5; }
+        public String toString() { return name() + area(2); }
+    }
+    static class Strip extends Square { public int area(int k) { return super.area(k) / 2; } public int twice(int k) { return area(k) - 1; } }
+    record Dot(int x) implements Face, Label { public int area(int k) { return x / k; } public String name() { return "dot" + x; } }
+    static int ask(Face s, int k) { return s.area(k) + s.twice(k) * 3 + s.hashCode() + s.toString().length() + ((Label) s).name().length(); }
+    static class Tree {
+        Tree left, right; int value;
+        Tree(int value) { this.value = value; }
+        void add(int v) {
+            if (v < value) { if (left == null) left = make(v); else left.add(v); }
+            else if (right == null) right = make(v); else right.add(v);
+        }
+        Tree make(int v) { return v % 3 == 0 ? new Leafy(v) : new Tree(v); }
+        long sum(int depth) { return value * (long) depth + (left == null ? 0 : left.sum(depth + 1)) + (right == null ? 0 : right.sum(depth + 1)); }
+    }
+    static class Leafy extends Tree {
+        Leafy(int v) { super(v); }
+        long sum(int depth) { return super.sum(depth) ^ 1; }
+        void add(int v) { if (v == value) throw new IllegalStateException("again " + v); super.add(v); }
+    }
+    static void targets() {
+        Face[] shapes = { new Square(), new Square(), new Strip(), new Dot(9), k -> k + 1, null };
+        for (int i = 0; i < 240; i++) {
+            // First one class for long, then all of them.
+            Face s = shapes[i < 100 ? 0 : i % shapes.length];
+            try { mix(s instanceof Label ? ask(s, i % 7) : s.area(i) + s.twice(i) - 2 * s.area(i) - (s.hashCode() & 3)); }
+            catch (RuntimeException e) { lines(e); }
+        }
+        Tree tree = new Tree(500);
+        for (int i = 1; i < 200; i++) try { tree.add(i * 611 % 1009 / (i % 50 == 0 ? 2 : 1)); } catch (IllegalStateException e) { mix(e.getMessage()); }
+        mix(tree.sum(1));
+    }
+
+    static Object source(int i) {
+        return switch (i % 8) {
+            case 0 -> new int[] { 1, 2, 3, 4, 5, 6 }; case 1 -> new long[] { 1L << 40, 2, 3, 4, 5, 6 };
+            case 2 -> new byte[] { 1, 2, 3, 4, 5, 6 }; case 3 -> new String[] { "a", "b", "c", "d", "e", "f" };
+            case 4 -> new Object[] { "a", "b", 3, "d", "e", "f" }; case 5 -> new char[] { 1, 2, 3, 4, 5, 6 };
+            case 6 -> "no array"; default -> null;
+        };
+    }
+    static void copies() {
+        for (int i = 0; i < 64; i++) for (int k = 0; k < 6; k++) {
+            Object from = source(i), to = k == 5 ? from : source(i / 8);
+            int at = i % 5 - (k == 1 ? 1 : 0), into = i % 3, count = k == 2 ? 7 : k == 3 ? -1 : k == 4 ? 0 : 3;
+            try { System.arraycopy(from, at, to, into, count); mix(1); }
+            catch (RuntimeException e) { mix(e.toString()); }
+            if (to instanceof Object[] a) for (Object o : a) mix(o);
+            if (to instanceof int[] a) for (int v : a) mix(v);
+            if (to instanceof long[] a) for (long v : a) mix(v);
+            if (to instanceof byte[] a) for (byte v : a) mix(v);
+        }
+        // References that only an old array holds.
+        Object[] old = new Object[2000], young = new Object[200];
+        for (int i = 0; i < 10; i++) {
+            for (int j = 0; j < 200; j++) young[j] = "n" + i * j;
+            System.arraycopy(young, 0, old, i * 200, 200);
+        }
+        for (int i = 0; i < 40; i++) garbageLeft += new byte[100000].length;
+        for (Object o : old) mix(o);
+    }
+    static long garbageLeft;
+
+    // Classes that come and go, called where others were before.
+    static class Guest implements Face { public int area(int k) { return k + 1; } public int hashCode() { return 1; } }
+    static int visit(Face s, int n) { int r = 0; for (int i = 0; i < n; i++) r += s.area(i) + s.twice(i); return r; }
+    static void guests() throws Exception {
+        byte[] code;
+        try (var in = JitCheck.class.getResourceAsStream("JitCheck$Guest.class")) { code = in.readAllBytes(); }
+        for (int i = 0; i < 60; i++) {
+            Class<?> c = java.lang.invoke.MethodHandles.lookup().defineHiddenClass(code, true).lookupClass();
+            var made = c.getDeclaredConstructor(); made.setAccessible(true);
+            mix(visit((Face) made.newInstance(), 200));
+            if (i % 5 == 4) System.gc();
+        }
+    }
+
+    // One long loop: it leaves its code for a better one, more than once.
+    static long lasting() {
+        long a = 1, b = 7; double c = 0.5; int[] some = new int[64];
+        for (int i = 0; i < 20000000; i++) { a = a * 31 + i; b ^= a >>> 7; if ((i & 1023) == 0) c += b % 100; some[i & 63] += (int) a; }
+        long r = a ^ b ^ Double.doubleToLongBits(c);
+        for (int v : some) r = r * 31 + v;
+        return r;
+    }
+
     static void part(String name) { System.out.println(name + " " + Long.toHexString(hash)); hash = 1; }
 
     public static void main(String[] args) throws Exception {
@@ -424,6 +518,10 @@ public class JitCheck {
         threads();                                           part("threads");
         mix(loops(30000));                                   part("loops");
         for (int i = 0; i < ROUNDS / 2; i++) inlined();      part("inlined");
+        for (int i = 0; i < ROUNDS / 2; i++) targets();      part("targets");
+        for (int i = 0; i < ROUNDS / 4; i++) copies();       part("copies");
+        guests();                                            part("guests");
+        mix(lasting());                                      part("lasting");
         for (int i = 0; i < 2; i++) try { endless(0); } catch (StackOverflowError e) { mix("overflow"); }
         part("overflow");
     }

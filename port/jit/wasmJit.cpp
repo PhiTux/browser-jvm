@@ -13,8 +13,10 @@
 
 #include "gc/shared/barrierSet.hpp"
 #include "gc/shared/cardTable.hpp"
-#include "gc/shared/cardTableBarrierSet.hpp"
+#include "gc/shared/cardTableBarrierSet.inline.hpp"
 #include "gc/shared/threadLocalAllocBuffer.inline.hpp"
+#include "classfile/classLoaderData.inline.hpp"
+#include "classfile/javaClasses.inline.hpp"
 #include "interpreter/bytecodes.hpp"
 #include "interpreter/interpreter.hpp"
 #include "interpreter/interpreterRuntime.hpp"
@@ -37,8 +39,11 @@
 #include "runtime/interfaceSupport.inline.hpp"
 #include "runtime/javaThread.inline.hpp"
 #include "runtime/safepointMechanism.inline.hpp"
+#include "runtime/task.hpp"
+#include "runtime/threadSMR.inline.hpp"
 #include "runtime/vm_version.hpp"
 #include "stack_zero.inline.hpp"
+#include "utilities/copy.hpp"
 #include "utilities/bytes.hpp"
 #include "utilities/ostream.hpp"
 
@@ -53,14 +58,15 @@ typedef unsigned char byte_t;
 // ---- the host -------------------------------------------------------------
 
 // Every thread is a worker with a function table of its own. Compiled code
-// has the same slots in all of them: `count` from `start` on. A slot holds
-// `missing` until the thread installs the code.
+// has the same slots in all of them, from `start` on: `count` for code, and as
+// many for its fast entries. A slot holds `missing` or `missing_call` until the
+// thread installs the code.
 EM_JS(int, wasm_jit_table_start, (), {
   // Room for functions that others add at the end of the table.
   return wasmTable.length + 4096;
 });
 
-EM_JS(int, wasm_jit_prepare, (int start, int count, int missing, int helpers, int helper_count), {
+EM_JS(int, wasm_jit_prepare, (int start, int count, int missing, int missing_call, int helpers, int helper_count), {
   try {
     // What modules import: the memory, and functions by number. The table
     // would do for those, but V8 can take a millisecond to import a large one.
@@ -69,20 +75,22 @@ EM_JS(int, wasm_jit_prepare, (int start, int count, int missing, int helpers, in
       imports[String.fromCharCode(65 + i)] = wasmTable.get(HEAPU32[(helpers >>> 2) + i]);
     }
     globalThis.wasmJitImports = { e: imports };
-    if (wasmTable.length >= start + count) return 1;  // the worker had a thread before
+    if (wasmTable.length >= start + 2 * count) return 1;  // the worker had a thread before
     if (wasmTable.length > start) return 0;
     wasmTable.grow(start - wasmTable.length + count, wasmTable.get(missing));
+    wasmTable.grow(count, wasmTable.get(missing_call));
     return 1;
   } catch (e) {
     return 0;
   }
 });
 
-EM_JS(int, wasm_jit_install, (int index, int bytes, int length), {
+EM_JS(int, wasm_jit_install, (int index, int bytes, int length, int call_index), {
   try {
     const module = new WebAssembly.Module(HEAPU8.slice(bytes >>> 0, (bytes >>> 0) + length));
     const instance = new WebAssembly.Instance(module, globalThis.wasmJitImports);
     wasmTable.set(index, instance.exports.f);
+    if (instance.exports.g) wasmTable.set(call_index, instance.exports.g);
     return 1;
   } catch (e) {
     err("wasm jit: " + e);
@@ -94,6 +102,10 @@ EM_JS(int, wasm_jit_install, (int index, int bytes, int length), {
 
 typedef int (*CompiledCode)(interpreterState istate, int bci);
 
+// How compiled code calls a method: jit_call_any, or the method's own code.
+// Gives whether there is a pending exception.
+typedef int (*CompiledCall)(interpreterState istate, Method* callee);
+
 #define VM_CALL(thread, call)        \
   (thread)->set_last_Java_frame();   \
   call;                              \
@@ -102,10 +114,52 @@ typedef int (*CompiledCode)(interpreterState istate, int bci);
 JRT_ENTRY(static void, wasm_jit_at_safepoint(JavaThread* current)) {}
 JRT_END
 
-static int jit_safepoint(interpreterState istate, int) {
+// Browsers begin with quickly made, slow code and replace a function that
+// is used much, but not where it is running: a loop that goes on and on would
+// stay slow. So a frame that is in the same code at two ticks in a row leaves
+// it. The interpreter gets back in at the loop's next round.
+class WasmJitTicker : public PeriodicTask {
+ public:
+  static const int interval = 20, most_leaves = 3;
+  static volatile int ticks;
+  WasmJitTicker() : PeriodicTask(interval) {}
+  void task() {
+    ticks = ticks + 1;
+    ThreadsListHandle threads;
+    for (JavaThread* thread : threads) {
+      // It finds that there is nothing to do, and disarms the poll.
+      if (thread->thread_state() == _thread_in_Java) SafepointMechanism::arm_local_poll(thread);
+    }
+  }
+};
+
+volatile int WasmJitTicker::ticks = 0;
+
+void WasmJit::initialize() {
+  if (UseWasmJIT) (new WasmJitTicker())->enroll();
+}
+
+static thread_local struct {
+  interpreterState istate;
+  WasmEntry* entry;
+  int tick;
+} last_tick;
+
+// Gives 0 to go on, 1 for an exception, 2 to leave the code.
+static int jit_safepoint(interpreterState istate, int at) {
   JavaThread* thread = istate->thread();
   VM_CALL(thread, wasm_jit_at_safepoint(thread));
-  return thread->has_pending_exception();
+  if (thread->has_pending_exception()) return 1;
+  WasmEntry* entry = (WasmEntry*) (intptr_t) at;
+  int tick = WasmJitTicker::ticks;
+  if (last_tick.tick == tick) return 0;
+  bool again = last_tick.istate == istate && last_tick.entry == entry && last_tick.tick == tick - 1;
+  last_tick.istate = istate;
+  last_tick.entry = again ? nullptr : entry;
+  last_tick.tick = tick;
+  if (!again || entry->leaves >= WasmJitTicker::most_leaves) return 0;
+  entry->leaves++;
+  return 2;
 }
 
 struct FrameType : ZeroFrame {
@@ -116,7 +170,8 @@ struct FrameType : ZeroFrame {
 // runs it and takes the frame away.
 static void call_compiled(Method* method, WasmEntry* entry, ZeroStack* stack, JavaThread* thread) {
   const int header_words = 2 + sizeof(BytecodeInterpreter) / wordSize;
-  stack->overflow_check(entry->extra_locals + header_words + entry->stack_words, thread);
+  const int stack_words = AtomicAccess::load(&entry->stack_words);  // compiling again changes it
+  stack->overflow_check(entry->extra_locals + header_words + stack_words, thread);
   if (thread->has_pending_exception()) return;
   intptr_t* sp = stack->sp();
   intptr_t* locals = sp + entry->parameters - 1;
@@ -139,7 +194,7 @@ static void call_compiled(Method* method, WasmEntry* entry, ZeroStack* stack, Ja
   istate->set_monitor_base((BasicObjectLock*) sp);
   istate->set_stack_base(sp);
   istate->set_stack(sp - 1);
-  sp -= entry->stack_words;
+  sp -= stack_words;
   istate->set_stack_limit(sp - 1);
   stack->set_sp(sp);
   thread->push_zero_frame(frame);
@@ -155,11 +210,40 @@ static void call_compiled(Method* method, WasmEntry* entry, ZeroStack* stack, Ja
   ZeroInterpreter::main_loop(0, thread);
 }
 
+// What a method handle's invokeBasic, linkToStatic and so on call, with the
+// arguments as that takes them. Null: leave it to HotSpot's own code.
+static Method* handle_target(interpreterState istate, Method* intrinsic) {
+  intptr_t* stack = istate->stack();
+  switch (intrinsic->intrinsic_id()) {
+    case vmIntrinsics::_invokeBasic: {
+      oop handle = cast_to_oop(stack[intrinsic->size_of_parameters()]);
+      if (handle == nullptr) return nullptr;
+      oop member = java_lang_invoke_LambdaForm::vmentry(java_lang_invoke_MethodHandle::form(handle));
+      return (Method*) java_lang_invoke_MemberName::vmtarget(member);
+    }
+    case vmIntrinsics::_linkToStatic:
+    case vmIntrinsics::_linkToSpecial: {
+      Method* target = (Method*) java_lang_invoke_MemberName::vmtarget(cast_to_oop(stack[1]));
+      istate->set_stack(stack + 1);
+      return target;
+    }
+    default:
+      return nullptr;
+  }
+}
+
+static void compile(Method* method, int bci);
+
 // The arguments are on the frame's expression stack; the result takes their
 // place. Like the frame manager's main loop.
-static int jit_call(interpreterState istate, Method* callee) {
+static int jit_call_any(interpreterState istate, Method* callee) {
+  if (callee->is_method_handle_intrinsic()) {
+    Method* target = handle_target(istate, callee);
+    if (target != nullptr) return ((CompiledCall) target->wasm_call())(istate, target);
+  }
   JavaThread* thread = istate->thread();
   ZeroStack* stack = thread->zero_stack();
+  ZeroStackLimitMark mark(stack);
   thread->reset_last_Java_frame();
   stack->set_sp(istate->stack() + 1);
   WasmEntry* entry = callee->wasm_entries();
@@ -174,55 +258,103 @@ static int jit_call(interpreterState istate, Method* callee) {
     stack->set_sp(istate->stack_limit() + 1);
     return thread->has_pending_exception();
   }
+  if (entry == nullptr && (callee->is_getter() || callee->is_setter() || callee->is_empty_method()) &&
+      ++*callee->wasm_calls_addr() >= WasmJITCallThreshold) {
+    // The interpreter has entries of its own for these, which do not count.
+    compile(callee, 0);
+  }
   Interpreter::invoke_method(callee, callee->from_interpreted_entry(), thread);
   stack->set_sp(istate->stack_limit() + 1);
   return thread->has_pending_exception();
 }
 
-// These three give a WasmJit::Result, or -1 to go on.
-static inline int call_result(int exception) { return exception ? WasmJit::exception : -1; }
-
-static int jit_call_interface(interpreterState istate, int index) {
-  ResolvedMethodEntry* entry = istate->constants()->resolved_method_entry_at(index);
-  oop receiver = cast_to_oop(istate->stack()[entry->number_of_parameters()]);
-  Klass* klass = receiver->klass();
-  Method* callee = nullptr;
-  if (entry->is_forced_virtual()) {
-    callee = entry->is_vfinal() ? entry->method() : klass->method_at_vtable(entry->table_index());
-  } else if (entry->is_vfinal()) {
-    if (!klass->is_subtype_of(entry->interface_klass())) return WasmJit::resume;
-    callee = entry->method();
-  } else {
-    Method* method = entry->method();
-    InstanceKlass* holder = method->method_holder();
-    InstanceKlass* refc = entry->interface_klass();
-    InstanceKlass* receiver_klass = (InstanceKlass*) klass;
-    itableOffsetEntry* found = nullptr;
-    bool implements = false;
-    for (itableOffsetEntry* e = (itableOffsetEntry*) receiver_klass->start_of_itable();
-         e->interface_klass() != nullptr; e++) {
-      if (e->interface_klass() == refc) implements = true;
-      if (e->interface_klass() == holder) found = e;
-      if (implements && found != nullptr) break;
-    }
-    if (!implements || found == nullptr) return WasmJit::resume;
-    callee = found->first_method_entry(klass)[method->itable_index()].method();
-    if (callee == nullptr) return WasmJit::resume;
-  }
-  return call_result(jit_call(istate, callee));
+static int jit_call(interpreterState istate, Method* callee) {
+  return ((CompiledCall) callee->wasm_call())(istate, callee);
 }
 
+void* WasmJit::default_call() { return (void*) jit_call_any; }
+
+// Goes on with a method that was called by its fast entry, which left out what
+// only the interpreter needs. See emit_fast_entry.
+static int jit_finish_call(interpreterState istate, int result) {
+  JavaThread* thread = istate->thread();
+  Method* method = istate->method();
+  istate->set_constants(method->constants()->cache());
+  istate->set_prev_link(nullptr);
+  istate->set_callee(nullptr);
+  istate->set_msg(result == WasmJit::exception ? BytecodeInterpreter::method_resume
+                                               : BytecodeInterpreter::deopt_resume2);
+  // The next call finds that it has to be compiled again.
+  if (method->wasm_entries()->exits >= WasmJITRecompileExits) method->set_wasm_call(WasmJit::default_call());
+  ZeroInterpreter::main_loop(0, thread);
+  interpreterState caller = thread->top_zero_frame()->as_interpreter_frame()->interpreter_state();
+  thread->zero_stack()->set_sp(caller->stack_limit() + 1);
+  return thread->has_pending_exception();
+}
+
+// Whether code of this method may have the address of the class: it must not
+// be unloaded before the method is.
+static bool lives_as_long(Klass* klass, Method* method) {
+  ClassLoaderData* data = klass->class_loader_data();
+  return data == method->method_holder()->class_loader_data() || data->is_permanent_class_loader_data();
+}
+
+// What an interface call reaches for a receiver of this class, or null if the
+// interpreter has to throw an exception.
+static Method* interface_target(ResolvedMethodEntry* entry, Klass* klass) {
+  if (entry->is_forced_virtual()) {
+    return entry->is_vfinal() ? entry->method() : klass->method_at_vtable(entry->table_index());
+  }
+  if (entry->is_vfinal()) {
+    return klass->is_subtype_of(entry->interface_klass()) ? entry->method() : nullptr;
+  }
+  Method* method = entry->method();
+  InstanceKlass* holder = method->method_holder();
+  InstanceKlass* refc = entry->interface_klass();
+  itableOffsetEntry* found = nullptr;
+  bool implements = false;
+  for (itableOffsetEntry* e = (itableOffsetEntry*) ((InstanceKlass*) klass)->start_of_itable();
+       e->interface_klass() != nullptr; e++) {
+    if (e->interface_klass() == refc) implements = true;
+    if (e->interface_klass() == holder) found = e;
+    if (implements && found != nullptr) return found->first_method_entry(klass)[method->itable_index()].method();
+  }
+  return nullptr;
+}
+
+// Each interface call has one of these: the last class and its method, in
+// one word for the code that compares them.
+struct WasmCallCache {
+  volatile int64_t target;  // the class below, the method above
+  WasmCallCache* next;
+};
+
+static int jit_find_interface(interpreterState istate, int index, int cache) {
+  ResolvedMethodEntry* entry = istate->method()->constants()->cache()->resolved_method_entry_at(index);
+  oop receiver = cast_to_oop(istate->stack()[entry->number_of_parameters()]);
+  Klass* klass = receiver->klass();
+  Method* callee = interface_target(entry, klass);
+  if (callee != nullptr && lives_as_long(klass, istate->method())) {
+    int64_t target = ((int64_t) (intptr_t) callee << 32) | (uint32_t) (intptr_t) klass;
+    AtomicAccess::store(&((WasmCallCache*) cache)->target, target);
+  }
+  return (int) (intptr_t) callee;
+}
+
+// These two give a WasmJit::Result, or -1 to go on.
+static inline int call_result(int exception) { return exception ? WasmJit::exception : -1; }
+
 static int jit_call_handle(interpreterState istate, int index) {
-  ResolvedMethodEntry* entry = istate->constants()->resolved_method_entry_at(index);
+  ResolvedMethodEntry* entry = istate->method()->constants()->cache()->resolved_method_entry_at(index);
   if (entry->has_appendix()) {
-    *istate->stack() = cast_from_oop<intptr_t>(istate->constants()->appendix_if_resolved(entry));
+    *istate->stack() = cast_from_oop<intptr_t>(istate->method()->constants()->cache()->appendix_if_resolved(entry));
     istate->set_stack(istate->stack() - 1);
   }
   return call_result(jit_call(istate, entry->method()));
 }
 
 static int jit_call_dynamic(interpreterState istate, int index) {
-  ResolvedIndyEntry* entry = istate->constants()->resolved_indy_entry_at(index);
+  ResolvedIndyEntry* entry = istate->method()->constants()->cache()->resolved_indy_entry_at(index);
   if (entry->has_appendix()) {
     *istate->stack() = cast_from_oop<intptr_t>(istate->method()->constants()->resolved_reference_from_indy(index));
     istate->set_stack(istate->stack() - 1);
@@ -257,7 +389,41 @@ static int jit_anewarray(interpreterState istate, int index, int length) {
 }
 
 static int jit_is_subtype(Klass* klass, int of) {
-  return klass->is_subtype_of((Klass*) (intptr_t) of);
+  Klass* super = (Klass*) (intptr_t) of;
+  if (!klass->is_subtype_of(super)) return 0;
+  // Compiled code looks there first.
+  if (!super->can_be_primary_super()) klass->set_secondary_super_cache(super);
+  return 1;
+}
+
+// System.arraycopy for what it does not have to check element by element.
+// Gives whether it is done; otherwise nothing has been.
+static int jit_arraycopy(oopDesc* from, int from_index, oopDesc* to, int to_index, int length) {
+  if (from == nullptr || to == nullptr || (from_index | to_index | length) < 0) return 0;
+  Klass* klass = from->klass();
+  if (!klass->is_array_klass()) return 0;
+  if (klass != to->klass()) {
+    if (!klass->is_objArray_klass() || !to->klass()->is_objArray_klass()) return 0;
+    if (!ObjArrayKlass::cast(klass)->element_klass()->is_subtype_of(ObjArrayKlass::cast(to->klass())->element_klass())) return 0;
+  }
+  arrayOop source = arrayOop(from), target = arrayOop(to);
+  if ((unsigned) from_index + (unsigned) length > (unsigned) source->length() ||
+      (unsigned) to_index + (unsigned) length > (unsigned) target->length()) return 0;
+  if (length == 0) return 1;
+  int shift = Klass::layout_helper_log2_element_size(klass->layout_helper());
+  int base = Klass::layout_helper_header_size(klass->layout_helper());
+  address start = (address) to + base + ((size_t) to_index << shift);
+  address origin = (address) from + base + ((size_t) from_index << shift);
+  if (shift == 0) {
+    memmove(start, origin, length);
+  } else {
+    // Other threads must not see half an element.
+    Copy::conjoint_memory_atomic(origin, start, (size_t) length << shift);
+  }
+  if (klass->is_objArray_klass()) {
+    CardTableBarrierSet::barrier_set()->write_ref_array((HeapWord*) start, length);
+  }
+  return 1;
 }
 
 // The object is on top of the expression stack. Gives whether there is a
@@ -307,14 +473,16 @@ namespace {
 
 // All of the above, and their types in a module.
 enum Helper {
-  help_safepoint, help_call, help_call_interface, help_call_handle, help_call_dynamic, help_new, help_newarray,
-  help_anewarray, help_is_subtype, help_monitorenter, help_monitorexit, help_frem, help_drem, helper_count
+  help_safepoint, help_call, help_find_interface, help_call_handle, help_call_dynamic, help_new, help_newarray,
+  help_anewarray, help_is_subtype, help_monitorenter, help_monitorexit, help_frem, help_drem,
+  help_call_any, help_finish_call, help_arraycopy, helper_count
 };
 
 static void* const helpers[] = {
-  (void*) jit_safepoint, (void*) jit_call, (void*) jit_call_interface, (void*) jit_call_handle,
+  (void*) jit_safepoint, (void*) jit_call, (void*) jit_find_interface, (void*) jit_call_handle,
   (void*) jit_call_dynamic, (void*) jit_new, (void*) jit_newarray, (void*) jit_anewarray, (void*) jit_is_subtype,
-  (void*) jit_monitorenter, (void*) jit_monitorexit, (void*) jit_frem, (void*) jit_drem
+  (void*) jit_monitorenter, (void*) jit_monitorexit, (void*) jit_frem, (void*) jit_drem,
+  (void*) jit_call_any, (void*) jit_finish_call, (void*) jit_arraycopy
 };
 
 // ---- a list ---------------------------------------------------------------
@@ -398,18 +566,19 @@ static const byte_t load_op[]  = { op_i32_load, op_i64_load, op_f32_load, op_f64
 static const byte_t store_op[] = { op_i32_store, op_i64_store, op_f32_store, op_f64_store, op_i32_store };
 
 // Types of functions that compiled code calls, by their place in the module.
-enum CallType { sig_ii_i, sig_iii_i, sig_ff_f, sig_dd_d };
+enum CallType { sig_ii_i, sig_iii_i, sig_ff_f, sig_dd_d, sig_iiiii_i };
 static const byte_t signatures[] = {
-  4,
+  5,
   0x60, 2, 0x7f, 0x7f, 1, 0x7f,
   0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f,
   0x60, 2, 0x7d, 0x7d, 1, 0x7d,
-  0x60, 2, 0x7c, 0x7c, 1, 0x7c
+  0x60, 2, 0x7c, 0x7c, 1, 0x7c,
+  0x60, 5, 0x7f, 0x7f, 0x7f, 0x7f, 0x7f, 1, 0x7f
 };
 
 static const byte_t helper_types[] = {
-  sig_ii_i, sig_ii_i, sig_ii_i, sig_ii_i, sig_ii_i, sig_ii_i, sig_iii_i, sig_iii_i, sig_ii_i, sig_ii_i, sig_ii_i,
-  sig_ff_f, sig_dd_d
+  sig_ii_i, sig_ii_i, sig_iii_i, sig_ii_i, sig_ii_i, sig_ii_i, sig_iii_i, sig_iii_i, sig_ii_i, sig_ii_i, sig_ii_i,
+  sig_ff_f, sig_dd_d, sig_ii_i, sig_ii_i, sig_iiiii_i
 };
 
 class Code : public List<byte_t> {
@@ -460,6 +629,16 @@ struct Value {
   int64_t bits;    // of the constant
 };
 
+// Which variables are in wasm locals, for a block: what it finds and leaves,
+// and what of its own that takes.
+struct Flow {
+  Vars in, out;
+  Vars gen, kill;  // has at the end, no longer has
+  Vars use, live;  // loads what it found, or a later block does
+
+  Flow() : in(0), out(0), gen(0), kill(0), use(0), live(0) {}
+};
+
 struct Block {
   int start, end;
   int order;       // in reverse postorder, -1: not reached
@@ -468,10 +647,11 @@ struct Block {
   bool is_loop, needs_label, has_stack;
   List<int> successors;  // each distinct one once
   List<Value> stack;     // types on entry
-  Vars in, out, gen, kill, use, live, objects;
+  Flow vars, lengths;    // the values, and the lengths of arrays
+  Vars dirty, written, cleaned;
 
   Block() : start(0), end(0), order(-1), dominator(-1), forward(0), is_loop(false), needs_label(false),
-            has_stack(false), in(0), out(0), gen(0), kill(0), use(0), live(0), objects(0) {}
+            has_stack(false), dirty(0), written(0), cleaned(0) {}
 };
 
 }  // namespace
@@ -502,6 +682,7 @@ class WasmCompiler {
   List<int> _var_local;       // for id: wasm local
   List<int> _var_slot;
   List<byte_t> _var_type;
+  List<int> _var_length;      // wasm local for the length of the array, or 0
   List<int> _temps[type_count];
   int _temps_used[type_count];
   List<int> _labels;          // what is open: block, ~block for a loop, or no_label
@@ -509,11 +690,14 @@ class WasmCompiler {
 
   List<int> _imported;        // helpers, in the order of the module's functions
   int _helper_index[helper_count];
+  List<int> _own_calls;       // where the code calls the method's fast entry
 
   int _thread, _sb;           // wasm locals
   int _depth;                 // stack slots in use
   List<Value> _stack;
   Vars _available, _killed, _gen_use, _non_null;
+  Vars _dirty, _cleaned;      // not in the frame yet, or was written to it
+  Vars _lengths, _lengths_killed, _lengths_use;
   Vars _object_vars;
   bool _this_is_constant;
   int _bci, _next;
@@ -564,13 +748,18 @@ class WasmCompiler {
   void branch(int o, int label) { op_index(o, label_depth(label)); }
   int label_depth(int label);
   void call(Helper helper) {
+    op_index(op_call, call_index(helper));
+  }
+  int call_index(Helper helper) {
     int& index = _helper_index[helper];
     if (index < 0) {
       index = _imported.length();
       _imported.add(helper);
     }
-    op_index(op_call, index);
+    return index;
   }
+  void add_function(Code& bodies);
+  void call_method(Method* callee);
   int new_local(int type) { _locals.add(wasm_type[type]); return _locals.length() + 1; }
   int temp(int type) {
     if (_temps_used[type] == _temps[type].length()) _temps[type].add(new_local(type));
@@ -614,6 +803,12 @@ class WasmCompiler {
   void forget(int slot);
   void forget_objects();
   void load_variables(Vars vars);
+  void load_lengths(Vars vars);
+  void write_variables(Vars vars);
+  int array_variable(const Value& v);
+  int known_length(const Value& v);
+  int array_length(const Value& v);
+  void set_length(int id);
   void load_local(int slot, int type);
   void store_local(int slot, int type);
   void increment(int slot, int by);
@@ -628,6 +823,8 @@ class WasmCompiler {
   }
   void check_exception() { begin(op_if); i32(WasmJit::exception); op(op_return); end(); }
   void null_check(int depth);
+  void is_not_null(int depth);
+  void check_index(int array_depth, int index);
 
   // ---- translation ----
   bool must_exit(int bci);
@@ -639,7 +836,9 @@ class WasmCompiler {
   bool dominates(int a, int b);
   bool is_back(int from, int to) { return _blocks[to].order <= _blocks[from].order; }
   void solve();
-  void start_block(int b, Vars available);
+  void solve(Flow Block::* flow);
+  void solve_dirty();
+  void start_block(int b);
   void finish_block(int b);
   void emit_block(int b);
   void emit_tree(int b);
@@ -675,14 +874,19 @@ class WasmCompiler {
   void check_cast(bool is_test);
   void monitor(bool enter);
   void return_value();
+  void emit_fast_entry();
   void stack_op();
 
   // ---- small methods in their callers ----
   bool is_small(Method* callee);
   Method* declared_target(int vtable_index);
   void load_target(const Value& receiver, int vtable_index);
-  bool inline_small(Method* callee, int parameters, int tos, int vtable_index);
-  bool inline_method(Method* callee, int parameters, int vtable_index);
+  bool inline_small(Method* callee, int parameters, int tos, int vtable_index, Klass* klass);
+  bool inline_method(Method* callee, int parameters, int vtable_index, Klass* klass);
+  bool inline_arraycopy();
+  Klass* seen_class(ResolvedMethodEntry* entry);
+  Method* seen_target(ResolvedMethodEntry* entry, Klass* klass);
+  void call_target(Method* callee, int parameters, int vtable_index);
   void inline_path(int bci, int bottom);
   bool inline_invoke();
   void inline_return();
@@ -710,13 +914,15 @@ class WasmCompiler {
     os::free(_blocks);
   }
   bool compile();
+  static bool has_fast_entry(Method* method, int bci) { return bci == 0 && !method->is_synchronized(); }
   const char* failure() const { return _failure; }
 };
 
 WasmCompiler::WasmCompiler(Method* method, WasmEntry* entry)
   : _method(method), _pool(method->constants()), _cache(method->constants()->cache()), _entry(entry),
     _base(method->code_base()), _size(method->code_size()), _failure(nullptr), _raw(nullptr), _blocks(nullptr), _block_count(0),
-    _thread(0), _sb(0), _depth(0), _available(0), _killed(0), _gen_use(0), _non_null(0), _object_vars(0),
+    _thread(0), _sb(0), _depth(0), _available(0), _killed(0), _gen_use(0), _non_null(0),
+    _dirty(0), _cleaned(0), _lengths(0), _lengths_killed(0), _lengths_use(0), _object_vars(0),
     _this_is_constant(!method->is_static()), _bci(0), _next(0), _block(nullptr), _ended(false),
     _inline_depth(0), _inline_work(0), _inline_total(0), _inline_failed(false), _stored(false), _return_stored(false),
     _returns(0), _result(0), _result_type(T_VOID), _inline_locals(nullptr) {
@@ -727,6 +933,20 @@ WasmCompiler::WasmCompiler(Method* method, WasmEntry* entry)
 
 int WasmCompiler::length_at(int bci) {
   return Bytecodes::length_for_code_at(code(bci), at(bci));
+}
+
+// The frame, and maybe the method if it is not known, are on the wasm stack.
+void WasmCompiler::call_method(Method* callee) {
+  if (callee == nullptr) return call(help_call);
+  if (callee != _method || !has_fast_entry(callee, _entry->bci)) {
+    i32(callee);
+    return call(help_call);
+  }
+  i32(callee);
+  op(op_call);
+  // The number of functions before it is not known yet.
+  _own_calls.add(_code.length());
+  for (int i = 0; i < 5; i++) op(0);
 }
 
 int WasmCompiler::label_depth(int label) {
@@ -859,6 +1079,11 @@ void WasmCompiler::write_stack(bool remember) {
 // The frame as the interpreter would have it before this bytecode.
 void WasmCompiler::write_state(int bci, bool remember) {
   write_stack(remember);
+  write_variables(_dirty);
+  if (remember) {
+    _dirty = 0;
+    _cleaned = ~(Vars) 0;
+  }
   get(0);
   get(_sb);
   i32(stack_offset(_depth));
@@ -898,6 +1123,7 @@ int WasmCompiler::variable(int slot, int type) {
     _var_local.add(new_local(type));
     _var_slot.add(slot);
     _var_type.add(type);
+    _var_length.add(0);
     if (type == A) _object_vars |= bit(id);
   }
   return id;
@@ -910,12 +1136,18 @@ void WasmCompiler::forget(int slot) {
       _available &= ~bit(id);
       _non_null &= ~bit(id);
       _killed |= bit(id);
+      _lengths &= ~bit(id);
+      _lengths_killed |= bit(id);
+      _dirty &= ~bit(id);
+      _cleaned |= bit(id);
     }
     if (slot > 0 && slots(t) == 2) {
       id = _java_local[(slot - 1) * type_count + t];
       if (id >= 0) {
         _available &= ~bit(id);
         _killed |= bit(id);
+        _dirty &= ~bit(id);
+        _cleaned |= bit(id);
       }
     }
   }
@@ -932,6 +1164,92 @@ void WasmCompiler::load_variables(Vars vars) {
     get(0);
     access(load_op[_var_type[id]], local_offset(_var_slot[id], _var_type[id]));
     set(_var_local[id]);
+  }
+}
+
+// To the frame.
+void WasmCompiler::write_variables(Vars vars) {
+  for (int id = 0; vars != 0; id++, vars >>= 1) {
+    if (!(vars & 1)) continue;
+    get(0);
+    get(_var_local[id]);
+    access(store_op[_var_type[id]], local_offset(_var_slot[id], _var_type[id]));
+  }
+}
+
+// ---- lengths of arrays ----
+
+// An array never changes its length, so that stays known for as long as a
+// variable has the array, also when a collection moves it. For null it is 0,
+// so that no index is within bounds.
+
+// The variable that a value is in, or -1.
+int WasmCompiler::array_variable(const Value& v) {
+  if (v.kind != Value::local || v.type != A) return -1;
+  for (int id = 0; id < _var_local.length() && id < max_tracked; id++) {
+    if (_var_local[id] == v.index) return (_available & bit(id)) ? id : -1;
+  }
+  return -1;
+}
+
+int WasmCompiler::known_length(const Value& v) {
+  int id = array_variable(v);
+  return id >= 0 && (_lengths & bit(id)) ? _var_length[id] : -1;
+}
+
+// From the wasm stack to the local that has it.
+void WasmCompiler::set_length(int id) {
+  int& local = _var_length[id];
+  if (local == 0) local = new_local(I);
+  if (is_used(local)) {
+    // On the expression stack is the length of an earlier array.
+    int copy = new_local(I);
+    get(local);
+    set(copy);
+    for (int i = 0; i < _stack.length(); i++) {
+      if (_stack[i].kind == Value::local && _stack[i].index == local) _stack[i].index = copy;
+    }
+  }
+  set(local);
+}
+
+// Of an array that is not null: a wasm local.
+int WasmCompiler::array_length(const Value& v) {
+  int length = known_length(v);
+  if (length >= 0) return length;
+  int id = array_variable(v);
+  use(v);
+  access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
+  // What is found out in an inlined method may be so on one path only.
+  if (id < 0 || _inline_depth > 0) {
+    int local = temp(I);
+    set(local);
+    return local;
+  }
+  if (!(_lengths_killed & bit(id))) _lengths_use |= bit(id);
+  set_length(id);
+  _lengths |= bit(id);
+  return _var_length[id];
+}
+
+// Before a loop that needs them. Its variable may be null, or if a cast comes
+// first no array at all; then nothing will use what this reads.
+void WasmCompiler::load_lengths(Vars vars) {
+  for (int id = 0; vars != 0; id++, vars >>= 1) {
+    if (!(vars & 1)) continue;
+    int object = _var_local[id];
+    if (!(_available & bit(id))) {
+      object = temp(A);
+      get(0);
+      access(op_i32_load, local_offset(_var_slot[id], A));
+      set(object);
+    }
+    get(object);
+    access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
+    i32(0);
+    get(object);
+    op(op_select);
+    set_length(id);
   }
 }
 
@@ -986,13 +1304,17 @@ void WasmCompiler::store_local(int slot, int type) {
       if (_stack[i].kind == Value::local && _stack[i].index == local) _stack[i].index = copy;
     }
   }
-  get(0);
   use(v);
-  tee(local);
-  access(store_op[type], local_offset(slot, type));
+  set(local);
   forget(slot);
   if (slots(type) == 2) forget(slot + 1);
   _available |= bit(id);
+  _dirty |= bit(id);
+  if (bit(id) == 0) {
+    get(0);
+    get(local);
+    access(store_op[type], local_offset(slot, type));
+  }
   if (v.non_null) _non_null |= bit(id);
 }
 
@@ -1028,6 +1350,11 @@ void WasmCompiler::null_check(int depth) {
   use(v);
   op(op_i32_eqz);
   leave_if();
+  is_not_null(depth);
+}
+
+void WasmCompiler::is_not_null(int depth) {
+  Value& v = peek(depth);
   v.non_null = true;
   if (_inline_depth > 0) {
     // Only for the method: its caller may have passed null.
@@ -1287,14 +1614,15 @@ bool WasmCompiler::order_blocks() {
 }
 
 // Which variables are in their wasm locals at the start of each block.
-void WasmCompiler::solve() {
+void WasmCompiler::solve(Flow Block::* flow) {
   // Backward: those whose value in the frame will be loaded.
   for (bool changed = true; changed; ) {
     changed = false;
     for (int i = _order.length() - 1; i >= 0; i--) {
-      Block& b = _blocks[_order[i]];
+      Flow& b = _blocks[_order[i]].*flow;
+      List<int>& successors = _blocks[_order[i]].successors;
       Vars live = 0;
-      for (int j = 0; j < b.successors.length(); j++) live |= _blocks[b.successors[j]].live;
+      for (int j = 0; j < successors.length(); j++) live |= (_blocks[successors[j]].*flow).live;
       live = b.use | (live & ~b.kill & ~b.gen);
       if (live != b.live) {
         b.live = live;
@@ -1304,23 +1632,24 @@ void WasmCompiler::solve() {
   }
   // Forward: those that each way there has loaded or stored. The way into a
   // loop loads what the loop will.
-  for (int i = 0; i < _order.length(); i++) _blocks[_order[i]].in = ~(Vars) 0;
+  for (int i = 0; i < _order.length(); i++) (_blocks[_order[i]].*flow).in = ~(Vars) 0;
   for (bool changed = true; changed; ) {
     changed = false;
     for (int i = 0; i < _order.length(); i++) {
-      Block& b = _blocks[_order[i]];
+      Flow& b = _blocks[_order[i]].*flow;
       if (i == 0) {
         if (b.in & ~b.live) {
           b.in &= b.live;
           changed = true;
         }
       }
+      List<int>& successors = _blocks[_order[i]].successors;
       Vars out = (b.in & ~b.kill) | b.gen;
       b.out = out;
-      for (int j = 0; j < b.successors.length(); j++) {
-        Block& s = _blocks[b.successors[j]];
+      for (int j = 0; j < successors.length(); j++) {
+        Flow& s = _blocks[successors[j]].*flow;
         Vars in = out;
-        if (s.is_loop && !is_back(_order[i], b.successors[j])) in |= s.live;
+        if (_blocks[successors[j]].is_loop && !is_back(_order[i], successors[j])) in |= s.live;
         in &= s.in;
         if (in != s.in) {
           s.in = in;
@@ -1331,9 +1660,35 @@ void WasmCompiler::solve() {
   }
 }
 
+// Which of them may be newer than the frame. One that is not is just written
+// once more than it has to be.
+void WasmCompiler::solve_dirty() {
+  for (bool changed = true; changed; ) {
+    changed = false;
+    for (int i = 0; i < _order.length(); i++) {
+      Block& b = _blocks[_order[i]];
+      Vars out = (b.dirty & ~b.cleaned) | b.written;
+      for (int j = 0; j < b.successors.length(); j++) {
+        Block& s = _blocks[b.successors[j]];
+        Vars dirty = s.dirty | (out & s.vars.in);
+        if (dirty != s.dirty) {
+          s.dirty = dirty;
+          changed = true;
+        }
+      }
+    }
+  }
+}
+
+void WasmCompiler::solve() {
+  solve(&Block::vars);
+  solve(&Block::lengths);
+  solve_dirty();
+}
+
 // ---- blocks ----
 
-void WasmCompiler::start_block(int b, Vars available) {
+void WasmCompiler::start_block(int b) {
   _block = &_blocks[b];
   _stack.clear();
   _depth = 0;
@@ -1343,8 +1698,10 @@ void WasmCompiler::start_block(int b, Vars available) {
     if (own == 0) own = new_local(v.type);
     push_local(v.type, own, false);
   }
-  _available = available;
-  _killed = _gen_use = _non_null = 0;
+  _available = _block->vars.in;
+  _lengths = _block->lengths.in;
+  _dirty = _block->dirty;
+  _killed = _gen_use = _non_null = _cleaned = _lengths_killed = _lengths_use = 0;
   _ended = false;
 }
 
@@ -1368,9 +1725,14 @@ void WasmCompiler::emit_block(int b) {
 // The types that a block leaves on the stack, for those after it.
 void WasmCompiler::finish_block(int b) {
   Block& block = _blocks[b];
-  block.gen = _available;
-  block.kill = _killed;
-  block.use = _gen_use;
+  block.vars.gen = _available;
+  block.vars.kill = _killed;
+  block.vars.use = _gen_use;
+  block.lengths.gen = _lengths;
+  block.lengths.kill = _lengths_killed;
+  block.lengths.use = _lengths_use;
+  block.written = _dirty;
+  block.cleaned = _cleaned;
   if (_ended) return;
   // What the branch at the end takes.
   if (_bci < block.end) {
@@ -1416,7 +1778,7 @@ void WasmCompiler::emit_tree(int b) {
 void WasmCompiler::emit_within(int b, List<int>& merges, int i) {
   if (_failure != nullptr) return;
   if (i < 0) {
-    start_block(b, _blocks[b].in);
+    start_block(b);
     emit_block(b);
     if (!_ended) emit_end_of_block(b);
     return;
@@ -1438,9 +1800,16 @@ void WasmCompiler::emit_poll(int target_bci) {
   begin(op_if);
   write_state(target_bci, false);
   get(0);
-  i32(0);
+  i32(_entry);
   call(help_safepoint);
-  check_exception();
+  int result = temp(I);
+  tee(result);
+  begin(op_if);
+  get(result);
+  i32(1);
+  op(op_i32_and);  // WasmJit::exception or resume
+  op(op_return);
+  end();
   reload();
   end();
 }
@@ -1449,14 +1818,14 @@ void WasmCompiler::emit_poll(int target_bci) {
 void WasmCompiler::emit_edge(int from, int bci) {
   int to = _block_at[bci];
   Block& target = _blocks[to];
-  if (is_back(from, to)) {
-    emit_poll(bci);
-    load_variables(target.in & ~_available);
-    branch(op_br, ~to);
-    return;
-  }
+  write_variables(_dirty & ~target.dirty);
+  _dirty &= target.dirty;
+  if (is_back(from, to)) emit_poll(bci);
   // None, except on the way into a loop.
-  load_variables(target.in & ~_available);
+  load_variables(target.vars.in & ~_available);
+  _available |= target.vars.in;
+  load_lengths(target.lengths.in & ~_lengths);
+  if (is_back(from, to)) return branch(op_br, ~to);
   if (target.needs_label) branch(op_br, to);
   else emit_tree(to);
 }
@@ -1512,13 +1881,15 @@ void WasmCompiler::emit_branch(int b) {
     return emit_edge(b, taken);
   }
   // Both branches start from the same state.
-  Vars available = _available;
+  Vars available = _available, lengths = _lengths, dirty = _dirty;
   int depth = _depth;
   List<Value> stack;
   stack.add_all(_stack);
   begin(op_if);
   emit_edge(b, taken);
   _available = available;
+  _lengths = lengths;
+  _dirty = dirty;
   _depth = depth;
   _stack.clear();
   _stack.add_all(stack);
@@ -1534,18 +1905,23 @@ void WasmCompiler::emit_switch(int b) {
   Block& block = _blocks[b];
   // One poll, and one load of variables, for all targets.
   bool polls = false;
-  Vars wanted = 0;
+  Vars wanted = 0, lengths = 0, dirty = ~(Vars) 0;
   for (int i = 0; i < block.successors.length(); i++) {
     int s = block.successors[i];
     if (is_back(b, s)) polls = true;
-    wanted |= _blocks[s].in;
+    wanted |= _blocks[s].vars.in;
+    lengths |= _blocks[s].lengths.in;
+    dirty &= _blocks[s].dirty;
   }
   if (polls) emit_poll(_bci);
   int key = temp(I);
   pop_use();
   set(key);
   settle();
+  write_variables(_dirty & ~dirty);
   load_variables(wanted & ~_available);
+  _available |= wanted;
+  load_lengths(lengths & ~_lengths);
   List<int> keys, targets;
   if (c == Bytecodes::_tableswitch) {
     int low = s4(p + 4), high = s4(p + 8);
@@ -1692,15 +2068,23 @@ void WasmCompiler::truncate(int o, int from, int to) {
 
 // ---- arrays ----
 
-void WasmCompiler::array_load(int type, int o, int shift, int offset) {
-  null_check(1);
-  int index = in_local(peek(0));
-  int array = in_local(peek(1));
+void WasmCompiler::check_index(int depth, int index) {
+  int length = known_length(peek(depth));
+  if (length < 0) {
+    null_check(depth);
+    length = array_length(peek(depth));
+  }
   get(index);
-  get(array);
-  access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
+  get(length);
   op(op_i32_ge_u);
   leave_if();
+  is_not_null(depth);
+}
+
+void WasmCompiler::array_load(int type, int o, int shift, int offset) {
+  int index = in_local(peek(0));
+  int array = in_local(peek(1));
+  check_index(1, index);
   pop();
   pop();
   get(array);
@@ -1715,14 +2099,9 @@ void WasmCompiler::array_load(int type, int o, int shift, int offset) {
 }
 
 void WasmCompiler::array_store(int type, int o, int shift, int offset) {
-  null_check(2);
   int index = in_local(peek(1));
   int array = in_local(peek(2));
-  get(index);
-  get(array);
-  access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
-  op(op_i32_ge_u);
-  leave_if();
+  check_index(2, index);
   Value value = pop();
   pop();
   pop();
@@ -1764,15 +2143,10 @@ void WasmCompiler::card_mark(int address_local, int offset) {
 }
 
 void WasmCompiler::object_store() {
-  null_check(2);
   int value = in_local(peek(0));
   int index = in_local(peek(1));
   int array = in_local(peek(2));
-  get(index);
-  get(array);
-  access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
-  op(op_i32_ge_u);
-  leave_if();
+  check_index(2, index);
   if (!(peek(0).kind == Value::constant)) {
     int element = temp(I), klass = temp(I);
     begin(op_block);
@@ -1964,6 +2338,26 @@ bool WasmCompiler::inline_unsafe(Method* callee) {
   return true;
 }
 
+bool WasmCompiler::inline_arraycopy() {
+  Method* callee = _cache->resolved_method_entry_at(cache_index(_bci))->method();
+  if (_inline_depth == 0) begin(op_block);
+  for (int i = 4; i >= 0; i--) use(peek(i));
+  call(help_arraycopy);
+  if (_inline_depth > 0) {
+    op(op_i32_eqz);
+    slow(op_br_if);
+    _stored = true;
+  } else {
+    op_index(op_br_if, 0);
+    write_state(_bci, false);
+    call_target(callee, 5, -1);
+    reload();
+    end();
+  }
+  for (int i = 0; i < 5; i++) pop();
+  return true;
+}
+
 // What is not worth a call. Null checks are done.
 bool WasmCompiler::inline_call(Method* callee, int parameters) {
   switch (callee->intrinsic_id()) {
@@ -1989,6 +2383,7 @@ bool WasmCompiler::inline_call(Method* callee, int parameters) {
       return true;
     default: break;
   }
+  if (callee->intrinsic_id() == vmIntrinsics::_arraycopy) return inline_arraycopy();
   if (callee->is_native() && inline_unsafe(callee)) return true;
   if (callee->is_native() || callee->is_abstract() || callee->is_synchronized()) return false;
   address code = callee->code_base();
@@ -2076,33 +2471,87 @@ void WasmCompiler::invoke() {
     callee = entry->method();
     if (inline_call(callee, parameters)) return;
   }
-  if (WasmJITInline && c != Bytecodes::_invokeinterface &&
-      inline_small(callee, parameters, tos, callee == nullptr ? entry->table_index() : -1)) return;
+  int vtable_index = -1;
+  Klass* klass = nullptr;
+  Method* likely = callee;
+  if (callee == nullptr) {
+    klass = seen_class(entry);
+    likely = klass == nullptr ? nullptr : seen_target(entry, klass);
+    if (c == Bytecodes::_invokevirtual) {
+      vtable_index = entry->table_index();
+      if (likely == nullptr) likely = declared_target(vtable_index);
+      klass = nullptr;  // the vtable tells
+    }
+  }
+  if (WasmJITInline && inline_small(likely, parameters, tos, vtable_index, klass)) return;
   write_state(_bci, true);
-  if (c == Bytecodes::_invokeinterface) {
-    int result = temp(I);
+  call_target(callee, parameters, vtable_index);
+  after_call(parameters, tos);
+}
+
+// The ordinary call, with the frame written. It is an interface's if there is
+// neither a method nor an index.
+void WasmCompiler::call_target(Method* callee, int parameters, int vtable_index) {
+  Value receiver = { A, Value::memory, true, true, 0, _depth - parameters, 0 };
+  if (callee != nullptr) {
     get(0);
-    i32(index);
-    call(help_call_interface);
-    tee(result);
-    i32(0);
-    op(op_i32_ge_s);
+    call_method(callee);
+  } else if (vtable_index >= 0 && has_fast_entry(_method, _entry->bci) &&
+             _method->has_vtable_index() && _method->vtable_index() == vtable_index) {
+    // Likely a recursion.
+    int target = temp(I);
+    load_target(receiver, vtable_index);
+    tee(target);
+    i32(_method);
+    op(op_i32_eq);
+    begin(op_if, wasm_type[I]);
+    get(0);
+    call_method(_method);
+    otherwise();
+    get(0);
+    get(target);
+    call_method(nullptr);
+    end();
+  } else if (vtable_index >= 0) {
+    get(0);
+    load_target(receiver, vtable_index);
+    call_method(nullptr);
+  } else {
+    WasmCallCache* cache = (WasmCallCache*) os::malloc(sizeof(WasmCallCache), mtCompiler);
+    if (cache == nullptr) fatal("out of memory in the wasm jit");
+    cache->target = 0;
+    cache->next = _entry->caches;
+    _entry->caches = cache;
+    int target = temp(L), found = temp(I);
+    get(0);
+    i32(cache);
+    atomic(0x11, 0, 3);
+    tee(target);
+    op(op_i32_wrap);
+    use(receiver);
+    access(op_i32_load, oopDesc::klass_offset_in_bytes());
+    op(op_i32_eq);
+    begin(op_if, wasm_type[I]);
+    get(target);
+    i64(32);
+    op(op_i64_shr_u);
+    op(op_i32_wrap);
+    otherwise();
+    get(0);
+    i32(cache_index(_bci));
+    i32(cache);
+    call(help_find_interface);
+    tee(found);
+    op(op_i32_eqz);
     begin(op_if);
-    get(result);
+    i32(WasmJit::resume);
     op(op_return);
     end();
-  } else {
-    get(0);
-    if (callee != nullptr) {
-      i32(callee);
-    } else {
-      Value receiver = { A, Value::memory, true, true, 0, _depth - parameters, 0 };
-      load_target(receiver, entry->table_index());
-    }
-    call(help_call);
-    check_exception();
+    get(found);
+    end();
+    call_method(nullptr);
   }
-  after_call(parameters, tos);
+  check_exception();
 }
 
 // ---- small methods ---------------------------------------------------------
@@ -2156,9 +2605,26 @@ void WasmCompiler::load_target(const Value& receiver, int vtable_index) {
                       in_bytes(vtableEntry::method_offset()));
 }
 
-// Gives whether the call is done. A vtable_index of -1: always this method.
-bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vtable_index) {
-  if (vtable_index >= 0) callee = declared_target(vtable_index);
+// The class of the receiver when the interpreter last was here, if code can
+// rely on it.
+Klass* WasmCompiler::seen_class(ResolvedMethodEntry* entry) {
+  Klass* klass = entry->seen_class(WasmJit::unloads());
+  if (klass == nullptr || !klass->is_instance_klass() || !lives_as_long(klass, _method)) return nullptr;
+  return klass;
+}
+
+Method* WasmCompiler::seen_target(ResolvedMethodEntry* entry, Klass* klass) {
+  if (entry->is_resolved(Bytecodes::_invokevirtual) && code(_bci) == Bytecodes::_invokevirtual) {
+    return klass->method_at_vtable(entry->table_index());
+  }
+  // Object's methods, and private ones, are rare here.
+  if (entry->is_forced_virtual() || entry->is_vfinal()) return nullptr;
+  return interface_target(entry, klass);
+}
+
+// Gives whether the call is done. What decides if it is this method is the
+// receiver's vtable, or its class; without either it always is.
+bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vtable_index, Klass* klass) {
   if (!is_small(callee) || _inline_total > max_inline_total) return false;
 
   // The ordinary call takes the arguments from the stack, so they stay there.
@@ -2184,7 +2650,7 @@ bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vta
 
   begin(op_block, 0x40, slow_label + 1);
   begin(op_block, 0x40, slow_label);
-  bool done = inline_method(callee, parameters, vtable_index);
+  bool done = inline_method(callee, parameters, vtable_index, klass);
   _inline_total += _inline_work;
   if (done) {
     if (tos != vtos) {
@@ -2204,10 +2670,7 @@ bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vta
   if (!done) return false;
 
   write_state(_bci, false);
-  get(0);
-  if (vtable_index < 0) i32(callee); else load_target(_stack[first], vtable_index);
-  call(help_call);
-  check_exception();
+  call_target(vtable_index < 0 && klass == nullptr ? callee : nullptr, parameters, vtable_index);
   while (parameters > 0) parameters -= slots(pop().type);
   if (tos != vtos) {
     push_memory(type_of(tos));
@@ -2225,12 +2688,18 @@ bool WasmCompiler::inline_small(Method* callee, int parameters, int tos, int vta
 
 // The method's code, with the arguments on the stack. They make way for the
 // result. False: the ordinary call has to do it.
-bool WasmCompiler::inline_method(Method* callee, int parameters, int vtable_index) {
+bool WasmCompiler::inline_method(Method* callee, int parameters, int vtable_index, Klass* klass) {
   int first = _stack.length();
   for (int n = parameters; n > 0; ) n -= slots(_stack[--first].type);
   if (vtable_index >= 0) {
     load_target(_stack[first], vtable_index);
     i32(callee);
+    op(op_i32_ne);
+    slow(op_br_if);
+  } else if (klass != nullptr) {
+    use(_stack[first]);
+    access(op_i32_load, oopDesc::klass_offset_in_bytes());
+    i32(klass);
     op(op_i32_ne);
     slow(op_br_if);
   }
@@ -2350,9 +2819,10 @@ void WasmCompiler::inline_path(int bci, int bottom) {
     }
     switch (c) {
       case Bytecodes::_invokevirtual: case Bytecodes::_invokespecial: case Bytecodes::_invokestatic:
+      case Bytecodes::_invokeinterface:
         if (!inline_invoke()) return;
         break;
-      case Bytecodes::_invokeinterface: case Bytecodes::_invokedynamic:
+      case Bytecodes::_invokedynamic:
       case Bytecodes::_new: case Bytecodes::_newarray: case Bytecodes::_anewarray:
       case Bytecodes::_monitorenter: case Bytecodes::_monitorexit:
       case Bytecodes::_tableswitch: case Bytecodes::_lookupswitch: case Bytecodes::_wide:
@@ -2386,18 +2856,24 @@ bool WasmCompiler::inline_invoke() {
   }
   Method* callee;
   int vtable_index = -1;
-  if (c != Bytecodes::_invokevirtual || entry->is_vfinal()) {
+  Klass* klass = nullptr;
+  if (c != Bytecodes::_invokeinterface && (c != Bytecodes::_invokevirtual || entry->is_vfinal())) {
     callee = entry->method();
     if (inline_call(callee, parameters)) return true;
   } else {
-    vtable_index = entry->table_index();
-    callee = declared_target(vtable_index);
+    klass = seen_class(entry);
+    callee = klass == nullptr ? nullptr : seen_target(entry, klass);
+    if (c == Bytecodes::_invokevirtual) {
+      vtable_index = entry->table_index();
+      if (callee == nullptr) callee = declared_target(vtable_index);
+      klass = nullptr;
+    }
   }
   if (_inline_depth == max_inline_depth || !is_small(callee)) {
     slow(op_br);
     return false;
   }
-  return inline_method(callee, parameters, vtable_index);
+  return inline_method(callee, parameters, vtable_index, klass);
 }
 
 // ---- objects ----
@@ -2574,8 +3050,16 @@ void WasmCompiler::subtype(int klass, Klass* of) {
     op(op_i32_eq);
   } else {
     get(klass);
+    access(op_i32_load, in_bytes(Klass::secondary_super_cache_offset()));
+    i32(of);
+    op(op_i32_eq);
+    begin(op_if, wasm_type[I]);
+    i32(1);
+    otherwise();
+    get(klass);
     i32(of);
     call(help_is_subtype);
+    end();
   }
   end();
 }
@@ -2945,12 +3429,14 @@ void WasmCompiler::instruction() {
 
     case Bytecodes::_new: allocate(); break;
     case Bytecodes::_newarray: case Bytecodes::_anewarray: allocate_array(); break;
-    case Bytecodes::_arraylength:
+    case Bytecodes::_arraylength: {
       null_check(0);
-      pop_use();
-      access(op_i32_load, arrayOopDesc::length_offset_in_bytes());
+      int length = array_length(peek(0));
+      pop();
+      get(length);
       push(I);
       break;
+    }
     case Bytecodes::_checkcast: check_cast(false); break;
     case Bytecodes::_instanceof: check_cast(true); break;
     case Bytecodes::_monitorenter: monitor(true); break;
@@ -2958,6 +3444,166 @@ void WasmCompiler::instruction() {
     default: fail(Bytecodes::name(c));
   }
   #undef BASE
+}
+
+// The function in _code and _locals, as the module has it.
+void WasmCompiler::add_function(Code& bodies) {
+  Code groups, body;
+  int count = 0;
+  for (int i = 0; i < _locals.length(); ) {
+    int n = 1;
+    while (i + n < _locals.length() && _locals[i + n] == _locals[i]) n++;
+    groups.unsigned_leb(n);
+    groups.add(_locals[i]);
+    count++;
+    i += n;
+  }
+  body.unsigned_leb(count);
+  body.add_all(groups);
+  body.add_all(_code);
+  bodies.unsigned_leb(body.length());
+  bodies.add_all(body);
+}
+
+// How other compiled code calls the method: a function (caller's frame, method)
+// that builds the method's frame, as call_compiled does, but with all of it
+// known. What only the interpreter needs is left out, see jit_finish_call; the
+// bcp and the stack pointer are written before anyone looks at the frame.
+void WasmCompiler::emit_fast_entry() {
+  #define STATE(field) in_bytes(byte_offset_of(BytecodeInterpreter, field))
+  const int state = (int) sizeof(BytecodeInterpreter), extra = _entry->extra_locals * wordSize;
+  const int top_frame = in_bytes(JavaThread::top_zero_frame_offset());
+  const int stack = in_bytes(JavaThread::zero_stack_offset());
+  const int frame_bytes = extra + 2 * wordSize + state + _entry->stack_words * wordSize;
+  const int frame_word = state + wordSize;  // from the state: ZeroFrame, with the next one
+  int thread = new_local(I), sp = new_local(I), istate = new_local(I), result = new_local(I);
+  // The caller's expression stack, with the arguments on top.
+  get(0);
+  access(op_i32_load, STATE(_stack));
+  i32(wordSize);
+  op(op_i32_add);
+  set(sp);
+  // No room, or other code than this: the slow way.
+  i32(&JvmtiExport::_redefinition_count);
+  access(op_i32_load, 0);
+  get(sp);
+  get(0);
+  access(op_i32_load, STATE(_thread));
+  tee(thread);
+  access(op_i32_load, stack + in_bytes(ZeroStack::limit_offset()));
+  op(op_i32_sub);
+  i32(frame_bytes);
+  op(op_i32_lt_s);
+  op(op_i32_or);
+  begin(op_if);
+  get(0);
+  get(1);
+  call(help_call_any);
+  op(op_return);
+  end();
+
+  get(sp);
+  i32(extra + 2 * wordSize + state);
+  op(op_i32_sub);
+  set(istate);
+  int at = 0;
+  for (; at + 8 <= extra; at += 8) {
+    get(istate);
+    i64(0);
+    access(op_i64_store, frame_word + wordSize + at);
+  }
+  if (at < extra) {
+    get(istate);
+    i32(0);
+    access(op_i32_store, frame_word + wordSize + at);
+  }
+  get(istate);
+  get(thread);
+  access(op_i32_load, top_frame);
+  access(op_i32_store, frame_word);
+  get(istate);
+  i32(FrameType::interpreter);
+  access(op_i32_store, state);
+  get(istate);
+  get(thread);
+  access(op_i32_store, STATE(_thread));
+  get(istate);
+  get(sp);
+  i32((_entry->parameters - 1) * wordSize);
+  op(op_i32_add);
+  access(op_i32_store, STATE(_locals));
+  get(istate);
+  i32(_method);
+  access(op_i32_store, STATE(_method));
+  get(istate);
+  i32(_method->method_holder());
+  access(op_i32_load, in_bytes(Klass::java_mirror_offset()));
+  access(op_i32_load, 0);
+  access(op_i32_store, STATE(_mirror));
+  get(istate);
+  i32(0);
+  access(op_i32_store, STATE(_oop_temp));
+  static const int here[] = { STATE(_self_link), STATE(_stack_base), STATE(_monitor_base) };
+  for (int i = 0; i < 3; i++) {
+    get(istate);
+    get(istate);
+    access(op_i32_store, here[i]);
+  }
+  get(istate);
+  get(istate);
+  i32(_entry->stack_words * wordSize + wordSize);
+  op(op_i32_sub);
+  access(op_i32_store, STATE(_stack_limit));
+  get(thread);
+  get(istate);
+  i32(_entry->stack_words * wordSize);
+  op(op_i32_sub);
+  access(op_i32_store, stack + in_bytes(ZeroStack::sp_offset()));
+  get(thread);
+  get(istate);
+  i32(frame_word);
+  op(op_i32_add);
+  access(op_i32_store, top_frame);
+
+  get(istate);
+  i32(0);
+  op_index(op_call, _imported.length());
+  tee(result);
+  i32(WasmJit::returned);
+  op(op_i32_ne);
+  begin(op_if);
+  get(istate);
+  get(result);
+  call(help_finish_call);
+  op(op_return);
+  end();
+
+  // Take the frame away, and put the result where the arguments were.
+  get(thread);
+  get(istate);
+  access(op_i32_load, frame_word);
+  access(op_i32_store, top_frame);
+  if (_entry->result_slots > 0) {
+    int size = _entry->result_slots * wordSize;
+    // Its last word is where the first argument's was.
+    get(sp);
+    i32(_entry->parameters * wordSize - size);
+    op(op_i32_add);
+    get(istate);
+    i32(size);
+    op(op_i32_sub);
+    access(size == 8 ? op_i64_load : op_i32_load, 0);
+    access(size == 8 ? op_i64_store : op_i32_store, 0);
+  }
+  get(thread);
+  get(0);
+  access(op_i32_load, STATE(_stack_limit));
+  i32(wordSize);
+  op(op_i32_add);
+  access(op_i32_store, stack + in_bytes(ZeroStack::sp_offset()));
+  i32(0);
+  op(op_end);
+  #undef STATE
 }
 
 bool WasmCompiler::compile() {
@@ -2971,25 +3617,53 @@ bool WasmCompiler::compile() {
 
   // Once to learn each block's stack and variables, then for good.
   for (int i = 0; i < _order.length() && _failure == nullptr; i++) {
-    start_block(_order[i], 0);
+    start_block(_order[i]);
     emit_block(_order[i]);
     finish_block(_order[i]);
   }
   if (_failure != nullptr) return false;
   solve();
   _code.clear();
+  _own_calls.clear();
   get(0);
   access(op_i32_load, in_bytes(byte_offset_of(BytecodeInterpreter, _thread)));
   set(_thread);
   load_stack_base();
   int root = _order[0];
-  load_variables(_blocks[root].in);
+  _available = _blocks[root].vars.in;
+  load_variables(_available);
+  load_lengths(_blocks[root].lengths.in);
   emit_tree(root);
   op(op_unreachable);
   op(op_end);
   if (_failure != nullptr) return false;
 
-  Code module, content, body;
+  Code module, content, bodies;
+  bool fast_entry = has_fast_entry(_method, _entry->bci);
+  if (fast_entry) {
+    call_index(help_call_any);
+    call_index(help_finish_call);
+  }
+  for (int i = 0; i < _own_calls.length(); i++) {
+    int function = _imported.length() + 1, at = _own_calls[i];
+    for (int j = 0; j < 5; j++) _code[at + j] = ((function >> (7 * j)) & 0x7f) | (j < 4 ? 0x80 : 0);
+  }
+  add_function(bodies);
+  if (_entry->bci == 0) {
+    // What a browser's quickly made code takes at most for the call: all the
+    // locals, what is on the wasm stack, and the functions in between. The
+    // frame is to be large enough for that, see ZeroStack::native_ratio.
+    int native_bytes = (_locals.length() + 24) * 8 + 350;
+    int others = (int) sizeof(BytecodeInterpreter) + (_entry->extra_locals + 2) * wordSize;
+    int words = (native_bytes / ZeroStack::native_ratio - others) / wordSize;
+    if (words > _entry->stack_words) AtomicAccess::store(&_entry->stack_words, words);
+  }
+  if (fast_entry) {
+    _code.clear();
+    _locals.clear();
+    emit_fast_entry();
+    add_function(bodies);
+  }
   static const byte_t magic[] = { 0, 'a', 's', 'm', 1, 0, 0, 0 };
   module.bytes(magic, 8);
   content.bytes(signatures, sizeof(signatures));
@@ -3006,32 +3680,41 @@ bool WasmCompiler::compile() {
   }
   module.section(2, content);
   content.clear();
-  static const byte_t functions[] = { 1, sig_ii_i };
-  content.bytes(functions, sizeof(functions));
+  content.add(fast_entry ? 2 : 1);
+  content.add(sig_ii_i);
+  if (fast_entry) content.add(sig_ii_i);
   module.section(3, content);
   content.clear();
-  static const byte_t exports[] = { 1, 1, 'f', 0 };
-  content.bytes(exports, sizeof(exports));
-  content.unsigned_leb(_imported.length());
+  content.add(fast_entry ? 2 : 1);
+  for (int i = 0; i < (fast_entry ? 2 : 1); i++) {
+    const byte_t name[] = { 1, (byte_t) ('f' + i), 0 };
+    content.bytes(name, sizeof(name));
+    content.unsigned_leb(_imported.length() + i);
+  }
   module.section(7, content);
   content.clear();
-  int groups = 0;
-  for (int i = 0; i < _locals.length(); ) {
-    int n = 1;
-    while (i + n < _locals.length() && _locals[i + n] == _locals[i]) n++;
-    content.unsigned_leb(n);
-    content.add(_locals[i]);
-    groups++;
-    i += n;
-  }
-  body.unsigned_leb(groups);
-  body.add_all(content);
-  body.add_all(_code);
-  content.clear();
-  content.add(1);
-  content.unsigned_leb(body.length());
-  content.add_all(body);
+  content.add(fast_entry ? 2 : 1);
+  content.add_all(bodies);
   module.section(10, content);
+  if (PrintWasmJIT) {
+    // For the browser's profiler.
+    ResourceMark rm;
+    const char* name = _method->external_name();
+    int length = MIN2((int) strlen(name), 200);
+    Code names;
+    names.add(fast_entry ? 2 : 1);
+    for (int i = 0; i < (fast_entry ? 2 : 1); i++) {
+      names.unsigned_leb(_imported.length() + i);
+      names.unsigned_leb(length + 2);
+      names.bytes(name, length);
+      names.bytes(i == 0 ? " f" : " g", 2);
+    }
+    content.clear();
+    content.add(4);
+    content.bytes("name", 4);
+    content.section(1, names);
+    module.section(0, content);
+  }
   _entry->length = module.length();
   _entry->bytes = module.give_away();
   return true;
@@ -3058,24 +3741,32 @@ static WasmEntry* find_entry(Method* method, int bci) {
   return e;
 }
 
+// Gives the index, or 0 if the code cannot be used.
+static int install(Method* method, int bci) {
+  WasmEntry* entry = find_entry(method, bci);
+  Locker locker;
+  int index = entry->index;
+  if (index <= 0) return 0;
+  if (wasm_jit_install(index, (int) (intptr_t) entry->bytes, entry->length, index + max_entries)) return index;
+  if (PrintWasmJIT) {
+    ResourceMark rm;
+    tty->print_cr("wasm jit: not valid: %s @%d", method->external_name(), bci);
+  }
+  entry->index = -1;
+  if (bci == 0) method->set_wasm_call(WasmJit::default_call());
+  return 0;
+}
+
 // In the slot of code that this thread does not have yet.
 static int install_and_run(interpreterState istate, int bci) {
-  WasmEntry* entry = find_entry(istate->method(), bci);
-  int index;
-  {
-    Locker locker;
-    index = entry->index;
-    if (index <= 0) return WasmJit::resume;
-    if (!wasm_jit_install(index, (int) (intptr_t) entry->bytes, entry->length)) {
-      if (PrintWasmJIT) {
-        ResourceMark rm;
-        tty->print_cr("wasm jit: not valid: %s @%d", istate->method()->external_name(), bci);
-      }
-      entry->index = -1;
-      return WasmJit::resume;
-    }
-  }
-  return ((CompiledCode) index)(istate, bci);
+  int index = install(istate->method(), bci);
+  return index == 0 ? (int) WasmJit::resume : ((CompiledCode) index)(istate, bci);
+}
+
+// The same for the fast entry.
+static int install_and_call(interpreterState istate, Method* callee) {
+  int index = install(callee, 0);
+  return ((CompiledCall) (index == 0 ? WasmJit::default_call() : (void*) (index + max_entries)))(istate, callee);
 }
 
 static bool prepare_thread() {
@@ -3083,12 +3774,19 @@ static bool prepare_thread() {
   Locker locker;
   if (table_start == 0) table_start = wasm_jit_table_start();
   thread_is_ready = wasm_jit_prepare(table_start, max_entries, (int) (intptr_t) install_and_run,
+                                     (int) (intptr_t) install_and_call,
                                      (int) (intptr_t) helpers, helper_count);
   thread_failed = !thread_is_ready;
   return thread_is_ready;
 }
 
 static void compile(Method* method, int bci) {
+  if (!ZeroStack::native_stack_has(160 * K)) {
+    // The compiler is recursive itself. Later, when less is going on.
+    *method->wasm_calls_addr() = 0;
+    *method->wasm_loops_addr() = 0;
+    return;
+  }
   Locker locker;
   WasmEntry* entry = find_entry(method, bci);
   if (entry == nullptr) {
@@ -3128,7 +3826,9 @@ static void compile(Method* method, int bci) {
     entry->compiles++;
     // The last version may leave as often as it likes.
     entry->exits = entry->compiles < 4 ? 0 : min_jint;
-    AtomicAccess::release_store(&entry->index, table_start + entry_count++);
+    int index = table_start + entry_count++;
+    AtomicAccess::release_store(&entry->index, index);
+    if (WasmCompiler::has_fast_entry(method, bci)) method->set_wasm_call((void*) (index + max_entries));
   } else {
     entry->exits = min_jint;
     if (entry->index == 0) entry->index = -1;
@@ -3211,13 +3911,22 @@ int WasmJit::enter_loop(interpreterState istate) {
   return result;
 }
 
+int WasmJit::_unloads = 0;
+
 void WasmJit::release(Method* method) {
+  _unloads++;
   Locker locker;
   WasmEntry* e = method->wasm_entries();
   method->set_wasm_entries(nullptr);
+  method->set_wasm_call(default_call());
   while (e != nullptr) {
     WasmEntry* next = e->next;
     os::free(e->bytes);
+    while (e->caches != nullptr) {
+      WasmCallCache* cache = e->caches;
+      e->caches = cache->next;
+      os::free(cache);
+    }
     os::free(e);
     e = next;
   }
