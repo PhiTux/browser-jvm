@@ -217,3 +217,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     vier Minuten auf 1,5 GB, jetzt bleibt er ab etwa 30 s bei 1,1 GB (96 s lang gemessen).
   - Der vom Projektinhaber gemeldete Absturz des ganzen Tabs ließ sich nicht nachstellen.
     Vermutet wird der Speicher.
+- [x] Klassendateien im Projektordner, Anlass war ein Projekt, das seine Klassen selbst im Ordner
+  sucht. Beschrieben in `docs/session.md`, umgesetzt in `web/session.js`.
+  - `compile` legt sie dort ab wie BlueJ, `readFiles` lässt sie weg. Mit `loadClasses` geladene
+    Klassen (Tests) kommen nicht in den Ordner.
+  - Mit dem Projekt in Chromium geprüft. 68 Klassen zu übersetzen dauert nicht messbar länger.

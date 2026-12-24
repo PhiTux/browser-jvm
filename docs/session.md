@@ -45,13 +45,21 @@ All return promises.
 | `reset()` | Drops all objects and static state, keeps the classes. |
 | `stop()` | Ends what is running. Gives `{ restarted }`. |
 | `input(data)`, `endInput()` | Standard input. `endInput` applies to the call that is running. |
-| `writeFile`, `readFile`, `deleteFile`, `readFiles` | The project's directory, where its code runs. |
+| `writeFile`, `readFile`, `deleteFile`, `readFiles` | The project's directory, where its code runs. See [Class files](#class-files). |
 | `setLibraries({ name: bytes })` | Replaces the jars on the class path, and with them the JVM. |
 | `close()` | Ends the JVM. |
 
 A diagnostic has `kind` (`error`, `warning`, `note`), `file`, `line`, `column`, `start`, `end`, `code` and `message`.
 
 `method` and `signature` are a signature from `describeClass`, such as `add(int,java.lang.String)`. `method` can also be just a name if only one method of that name takes as many arguments.
+
+## Class files
+
+`compile` also puts the class files into the project's directory, next to where the sources would be, for programs that look for their classes there. BlueJ does the same. They are the session's own:
+
+- `readFiles` leaves them out. A program can still copy one, so whoever takes files over into a project should skip `.class`.
+- Each successful `compile` replaces them, and removes those of classes that are gone.
+- `loadClasses` puts nothing there. Tests loaded that way are not in the directory.
 
 ## Completion
 

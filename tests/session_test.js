@@ -215,6 +215,58 @@ async function main() {
       assert.deepEqual(Object.keys(await s.readFiles()), ["daten.txt"]);
       await assert.rejects(s.readFile("../session/session.jar"), code("bad-argument"));
     },
+    async "class files are in the project's directory"() {
+      const dir = (at = "") => s.invoke("Ordner", "liste", [at]).then(({ value }) => value);
+      const own = { ...SOURCES, "Ordner.java": `public class Ordner {
+    static class Innen {}
+    public static String liste(String ort) {
+        String[] namen = new java.io.File(System.getProperty("user.dir"), ort).list((d, n) -> n.endsWith(".class"));
+        if (namen == null) return "";
+        java.util.Arrays.sort(namen);
+        return String.join(" ", namen);
+    }
+    public static void hintergrund() { new Thread(() -> { while (true) { } }).start(); }
+}
+` };
+      const all = "Konto.class Ordner$Innen.class Ordner.class Programm.class Sparkonto.class";
+      const { classFiles } = await timed("compile with one more class", () => s.compile(own));
+      assert.deepEqual([await dir(), await dir("form")], [all, "Form.class"]);
+      assert.deepEqual(await s.readFile("form/Form.class"), classFiles["form.Form"]);
+      assert.deepEqual(Object.keys(await s.readFiles()), ["daten.txt"]);
+
+      // Not those that were only loaded, also in the next JVM.
+      const { classFiles: { Geheim } } = await s.compile({ ...own, "Geheim.java": "class Geheim { }" });
+      await s.compile(own);
+      await assert.rejects(s.describeClass("Geheim"), code("no-such-class"));
+      await s.loadClasses({ ...classFiles, Geheim });
+      assert.equal((await s.describeClass("Geheim")).name, "Geheim");
+      assert.equal(await dir(), all);
+      await s.setLibraries({});
+      assert.equal((await s.describeClass("Geheim")).name, "Geheim");
+      assert.deepEqual([await dir(), await dir("form")], [all, "Form.class"]);
+      assert.deepEqual(Object.keys(await s.readFiles()), ["daten.txt"]);
+
+      // Gone with their classes, also if that takes another JVM.
+      await s.invoke("Ordner", "hintergrund");
+      const { "Sparkonto.java": _, "form/Form.java": __, ...fewer } = own;
+      await s.compile(fewer);
+      assert.deepEqual(restarts.splice(0), ["libraries", "threads"]);
+      assert.deepEqual([await dir(), await dir("form")], [all.replace(" Sparkonto.class", ""), ""]);
+      await assert.rejects(s.describeClass("form.Form"), code("no-such-class"));
+      assert.equal((await s.compile({ "A.java": "class A {" })).success, false);
+      assert.equal(await dir(), all.replace(" Sparkonto.class", ""));
+
+      // A file in the way of a package does not stop anything.
+      await s.writeFile("paket", "x");
+      assert.equal((await s.compile({ ...SOURCES, "paket/P.java": "package paket; public class P { public static int f() { return 5; } }" })).success, true);
+      assert.equal((await s.invoke("paket.P", "f")).value, 5);
+      await s.setLibraries({});
+      assert.deepEqual(restarts.splice(0), ["libraries"]);
+      assert.equal((await s.invoke("paket.P", "f")).value, 5);
+      await s.deleteFile("paket");
+      await s.compile(SOURCES);
+      assert.deepEqual(Object.keys(await s.readFiles()), ["daten.txt"]);
+    },
     async "stop by interrupt keeps the objects"() {
       const k = await s.construct("Konto", ["Ada", 7]);
       const sleeping = assert.rejects(s.invoke("Programm", "schlafen"), code("stopped"));

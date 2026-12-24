@@ -155,6 +155,7 @@
       this._onOutput = onOutput || (() => {});
       this._onRestart = onRestart || (() => {});
       this._classFiles = {}; // name: base64, to load into the next JVM
+      this._stored = new Map(); // path: base64, the class files in the project's directory
       this._nextId = 1;
       this._jvm = null;
       this._closed = false;
@@ -168,15 +169,20 @@
       const { success, diagnostics } = result;
       if (!success) return { success, diagnostics, classFiles: {} };
       this._classFiles = result.classFiles;
+      await this._store(new Map(entries(result.classFiles).map(([name, data]) => [classPath(name), data])));
       if (result.threads) await this._replace("threads", "threads of the old classes were still running");
       return { success, diagnostics, classFiles: this._decodedClassFiles() };
     }
 
-    // Classes compiled earlier: { binary name: bytes }.
+    // Classes compiled earlier: { binary name: bytes }. They are not put into
+    // the project's directory, where its code could find them: they may be
+    // tests that nobody is meant to see.
     async loadClasses(classFiles) {
       const encoded = Object.fromEntries(entries(classFiles).map(([name, data]) => [name, toBase64(toBytes(data))]));
       const { threads } = await this._request("load", { classFiles: encoded });
       this._classFiles = encoded;
+      const loaded = new Map(entries(encoded).map(([name, data]) => [classPath(name), data]));
+      await this._store(new Map([...this._stored].filter(([path, data]) => loaded.get(path) === data)));
       if (threads) await this._replace("threads", "threads of the old classes were still running");
     }
 
@@ -270,8 +276,9 @@
       await this._file("delete", path);
     }
 
+    // Without the class files that compile put there.
     async readFiles() {
-      return Object.fromEntries(await this._file("list"));
+      return Object.fromEntries(this._ownFiles(await this._file("list")));
     }
 
     // Replaces the libraries, and so the JVM.
@@ -325,6 +332,31 @@
       });
     }
 
+    // Programs that look for their classes in the directory find them there,
+    // as in BlueJ. Those of classes that are gone have to go too: the class
+    // loader would still find them.
+    async _store(files) {
+      const jvm = this._jvm, old = this._stored;
+      const changes = [...old.keys()].filter((path) => !files.has(path)).map((path) => ["delete", path]);
+      for (const [path, data] of files) if (old.get(path) !== data) changes.push(["write", path, fromBase64(data)]);
+      this._stored = new Map([...old, ...files]);
+      // One that cannot be written, as a file has the name of its package, is
+      // only missing there. If the JVM ended, the next one starts with them.
+      if (jvm) await Promise.all(changes.map((change) => this._sendFile(jvm, ...change).catch(() => {})));
+      this._stored = files;
+    }
+
+    // For the next JVM, which does not start if one cannot be written.
+    _storedFiles() {
+      const own = new Set(this._files.map(([path]) => path));
+      const blocked = (path) => path.split("/").some((_, i, parts) => own.has(parts.slice(0, i).join("/")));
+      return [...this._stored].filter(([path]) => !blocked(path)).map(([path, data]) => [path, fromBase64(data)]);
+    }
+
+    _ownFiles(files) {
+      return files.filter(([path]) => !this._stored.has(path));
+    }
+
     // ---- the JVM ----
 
     _launch() {
@@ -338,7 +370,7 @@
       Object.assign(jvm, this._runtime.launch({
         jvmOptions: this._jvmOptions,
         libraries: this._libraries,
-        files: this._files,
+        files: [...this._files, ...this._storedFiles()],
         screen: this._windows && this._windows.screen,
         onMessage: (m) => { if (this._jvm === jvm) this._message(jvm, m); },
       }));
@@ -360,7 +392,7 @@
         if (m.error) this._settle(jvm, m.id, "reject", new SessionError("error", m.error));
         else this._settle(jvm, m.id, "resolve", m.result);
       } else if (m.type === "exit" || m.type === "crash") {
-        if (m.files) this._files = m.files;
+        if (m.files) this._files = this._ownFiles(m.files);
         const exited = m.type === "exit";
         const error = exited ? new SessionError("exited", "the program exited with code " + m.code, { exitCode: m.code })
           : new SessionError("crashed", "the JVM crashed: " + m.message);
@@ -404,13 +436,17 @@
       const jvm = this._jvm;
       const files = await within(ANSWER_MS, this._sendFile(jvm, "list")).catch(() => null);
       if (this._jvm !== jvm) return this._settled(); // it ended meanwhile
-      if (files) this._files = files;
+      if (files) this._files = this._ownFiles(files);
       await this._restart(new SessionError(reason, message));
     }
 
     _decodedClassFiles() {
       return Object.fromEntries(entries(this._classFiles).map(([name, data]) => [name, fromBase64(data)]));
     }
+  }
+
+  function classPath(name) {
+    return name.replaceAll(".", "/") + ".class";
   }
 
   // The promise's value, or null if it takes longer than ms.
