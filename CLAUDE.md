@@ -199,5 +199,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     läuft mit 60 Bildern je Sekunde.
   - Grenzen: siehe `docs/windows.md`, dazu keine verbundenen arabischen Schriftzeichen.
   - Der vollständige Bazel-Build samt Tests lief im Cloud-Container in 31 Minuten durch, mit
-    `autoconf`, `make` und `m4` aus Ubuntu statt von ftp.gnu.org. Noch nicht in Actions gebaut.
+    `autoconf`, `make` und `m4` aus Ubuntu statt von ftp.gnu.org.
+  - In Actions lief er in 27 Minuten durch, die Seite ist veröffentlicht. Vom Projektinhaber
+    noch nicht geprüft.
   - Firefox und Safari/iPad nicht geprüft.
