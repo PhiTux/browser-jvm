@@ -141,7 +141,31 @@ diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/Pl
              // If we've already initialized, just put the runnable on the queue.
              runLater(r);
              return;
-@@ -459,7 +472,7 @@ public class PlatformImpl {
+@@ -276,12 +289,18 @@ public class PlatformImpl {
+                 checkIdle();
+             }
+         };
+-        Toolkit.getToolkit().addTkListener(toolkitListener);
++        try {
++            Toolkit.getToolkit().addTkListener(toolkitListener);
+ 
+-        Toolkit.getToolkit().startup(() -> {
+-            startupLatch.countDown();
+-            r.run();
+-        });
++            Toolkit.getToolkit().startup(() -> {
++                startupLatch.countDown();
++                r.run();
++            });
++        } catch (RuntimeException | Error e) {
++            // The next one is to fail too, not to wait.
++            if (REUSE) initialized.set(false);
++            throw e;
++        }
+ 
+         //Initialize the thread merging mechanism
+         if (isThreadMerged) {
+@@ -459,7 +478,7 @@ public class PlatformImpl {
              try {
                  doneLatch.await();
              } catch (InterruptedException ex) {
@@ -150,7 +174,7 @@ diff --git a/modules/javafx.graphics/src/main/java/com/sun/javafx/application/Pl
              }
          }
      }
-@@ -560,7 +573,55 @@ public class PlatformImpl {
+@@ -560,7 +579,55 @@ public class PlatformImpl {
          return platformExitLatch;
      }
  

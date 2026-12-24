@@ -202,4 +202,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     `autoconf`, `make` und `m4` aus Ubuntu statt von ftp.gnu.org.
   - In Actions lief er in 27 Minuten durch, die Seite ist veröffentlicht. Vom Projektinhaber
     noch nicht geprüft.
+  - Vom Projektinhaber gefunden und behoben: Wer ein Objekt mit Steuerelementen erzeugte, bevor
+    ein Programm lief, machte diese Klassen bis zum Neustart der JVM unbrauchbar. Die Session
+    startet JavaFX jetzt vor dem Code eines Projekts, das es benutzt (`JavaFX.java`).
   - Firefox und Safari/iPad nicht geprüft.

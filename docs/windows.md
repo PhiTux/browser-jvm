@@ -23,7 +23,7 @@ In a session, `stop`, `reset` and `compile` close the project's windows and stop
 
 The modules `javafx.base`, `javafx.graphics`, `javafx.controls`, `javafx.fxml` and `javafx.swing` of JavaFX 27 are part of the JDK here, so programs use them without a module path. `java Program` runs a class that extends `Application`, with or without a `main` method.
 
-In a session, `invoke(name, "main", [[]])` does the same. It ends when the program does, usually with its last window. `listClasses` and `describeClass` mark such classes with `javafx: true`. Unlike in other JVMs, a session can start applications any number of times: the toolkit stays for the next one.
+In a session, `invoke(name, "main", [[]])` does the same. It ends when the program does, usually with its last window. `listClasses` and `describeClass` mark such classes with `javafx: true`. Unlike in other JVMs, a session can start applications any number of times: the toolkit stays for the next one. It also starts before any other code of a project that uses JavaFX, so that `construct` can create a button, for example, without a program. As everywhere, windows can only be created on JavaFX's own thread.
 
 ## How it works
 

@@ -66,6 +66,7 @@ public final class Main {
     private final Thread answerer = new Thread(() -> runAll(questions), "completer");
     private Completer completer; // only used by the answerer
     private volatile boolean busy, stopping;
+    private volatile boolean prepared; // JavaFX, for these classes
     private volatile ProjectLoader loader;
 
     private interface Job {
@@ -239,6 +240,7 @@ public final class Main {
         path.add(resources);
         loader = new ProjectLoader(classes, path);
         runner.setContextClassLoader(loader);
+        prepared = false;
         System.setIn(input);
         System.setOut(stdout);
         System.setErr(stderr);
@@ -383,6 +385,10 @@ public final class Main {
             Object result = null;
             Throwable thrown = null;
             try {
+                if (!prepared) {
+                    prepared = true;
+                    JavaFX.prepare(loader.classes.values());
+                }
                 result = job.run();
             } catch (Throwable t) {
                 thrown = t;

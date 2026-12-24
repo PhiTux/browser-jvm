@@ -112,6 +112,12 @@ public class Bewegt extends Application {
     }
 }
 `,
+  "Regler.java": `public class Regler extends javafx.scene.control.Slider {
+    private final javafx.scene.control.Button knopf = new javafx.scene.control.Button("Los");
+    public Regler(double wert) { super(0, 10, wert); }
+    public String text() { return knopf.getText() + " " + getValue(); }
+}
+`,
   "Kaputt.java": `public class Kaputt extends javafx.application.Application {
     @Override public void start(javafx.stage.Stage stage) { throw new RuntimeException("nein"); }
 }
@@ -191,6 +197,11 @@ const FILES = {
     const { success, diagnostics } = await session.compile(SOURCES);
     assert.ok(success, JSON.stringify(diagnostics));
     assert.deepEqual((await session.listClasses()).filter((c) => c.javafx).map((c) => c.name).sort(), ["Bewegt", "Haupt", "Kaputt"]);
+  });
+  await step("creates controls before any program has started", async () => {
+    const { id } = await session.construct("Regler", [4]);
+    assert.equal((await session.invoke({ id }, "text", [])).value, "Los 4.0");
+    assert.ok((await session.inspect({ id })).fields.some((f) => f.name === "knopf"));
   });
   const open = async () => {
     out = "";
@@ -320,7 +331,9 @@ const FILES = {
   await step("without a page JavaFX does not start", async () => {
     const other = await JavaSession.start({ runtime });
     await other.compile(SOURCES);
-    await assert.rejects(other.invoke("Haupt", "main", [[]]), (e) => /shows no windows/.test(e.exception.trace));
+    for (let i = 0; i < 2; i++) { // the second one does not hang
+      await assert.rejects(other.invoke("Haupt", "main", [[]]), (e) => /shows no windows/.test(e.exception.trace));
+    }
     other.close();
   });
 })().then(() => process.exit(0), (e) => {
