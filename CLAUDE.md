@@ -98,7 +98,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   kein Muss. Noch ungeprüfte Ansätze: JVM und Worker beim Verlassen der Seite beenden
   (`pagehide`), `INITIAL_MEMORY` und `MAXIMUM_MEMORY` senken, kleinerer Thread-Pool.
 - **Time-Travel-Debugger:** Der Prototyp steht, siehe „Stand“. Danach die Schnittstelle
-  festlegen, dann die Oberfläche in `PhiTux/brownie-ide`. Der Code von Fenstern (Klicks,
+  festlegen, dann die Oberfläche in `PhiTux/brownie-ide` (erledigt). Der Code von Fenstern (Klicks,
   JavaFX) wird nicht aufgezeichnet (vom Projektinhaber entschieden).
 
 ## Anforderungen der IDE (gehören nicht in dieses Repo)
@@ -245,4 +245,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   - `stop` beendet aufgezeichneten Code an der nächsten Zeile. Eine Endlosschleife kostet so weder
     die JVM noch die Aufzeichnung.
   - Grenze: Nur der Thread des Aufrufs wird aufgezeichnet, also weder Klicks noch JavaFX.
-  - Vom Projektinhaber noch nicht geprüft. Firefox und Safari/iPad nicht geprüft.
+  - Den Prototyp hat der Projektinhaber geprüft. Die Oberfläche ist in `PhiTux/brownie-ide` eingebaut
+    (Käfer-Knopf), ihre Tests bestehen in Chromium und Firefox 155. Vom Projektinhaber noch nicht geprüft.
+- **Firefox 162 hängt manchmal beim Start der JVM** (Paket aus conda-forge, headless, im Cloud-Container: etwa jeder
+  vierte Start). `new Worker` in einem Worker kehrt nicht zurück. Das passiert auch auf einer Seite ohne Java,
+  die acht Worker aus einem Worker startet. Firefox 155 ist nicht betroffen. Auf echten Geräten ungeprüft.
