@@ -68,6 +68,7 @@ public final class Main {
     private volatile boolean busy, stopping;
     private volatile boolean prepared; // JavaFX, for these classes
     private volatile ProjectLoader loader;
+    private Recorder.Limits limits; // null: no recording
 
     private interface Job {
         Object run() throws Throwable;
@@ -138,6 +139,16 @@ public final class Main {
                 reply(id, Map.of("threads", threads));
             }
             case "stop" -> reply(id, Map.of("threads", quiet()));
+            case "record" -> {
+                idle();
+                int threads = quiet();
+                limits = q.get("limits") instanceof Map<?, ?> l ? new Recorder.Limits(number(l, "steps"), number(l, "millis"),
+                    number(l, "values"), number(l, "elements")) : null;
+                load(loader.classes);
+                reply(id, Map.of("threads", threads));
+            }
+            case "recording" -> reply(id, recorder().summary());
+            case "step" -> reply(id, recorder().step(((Long) q.get("step")).intValue()));
             case "listClasses" -> {
                 List<Object> classes = new ArrayList<>();
                 for (String name : loader.classes.keySet()) classes.add(Describe.summary(find(name)));
@@ -208,6 +219,15 @@ public final class Main {
         }
     }
 
+    private static int number(Map<?, ?> map, String name) {
+        return ((Long) map.get(name)).intValue();
+    }
+
+    private Recorder recorder() throws Failure {
+        if (loader.recorder == null) throw Failure.badArgument("recording is off");
+        return loader.recorder;
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, String> strings(Object map) {
         return (Map<String, String>) map;
@@ -238,14 +258,39 @@ public final class Main {
         ProjectLoader old = loader;
         List<File> path = new ArrayList<>(libraries);
         path.add(resources);
-        loader = new ProjectLoader(classes, path);
+        loader = new ProjectLoader(classes, path, limits);
         runner.setContextClassLoader(loader);
         prepared = false;
         System.setIn(input);
-        System.setOut(stdout);
-        System.setErr(stderr);
+        System.setOut(counted(stdout, 1));
+        System.setErr(counted(stderr, 2));
         input.clear();
         if (old != null) old.close();
+    }
+
+    /** So that a recording can tell what had been printed at each step. */
+    private PrintStream counted(PrintStream stream, int fd) {
+        Recorder recorder = loader.recorder;
+        if (recorder == null) return stream;
+        return new PrintStream(new OutputStream() {
+            @Override
+            public void write(int b) {
+                stream.write(b);
+                recorder.printed(fd, 1);
+            }
+
+            @Override
+            public void write(byte[] bytes, int offset, int length) {
+                stream.write(bytes, offset, length);
+                stream.flush();
+                recorder.printed(fd, length);
+            }
+
+            @Override
+            public void flush() {
+                stream.flush();
+            }
+        }, true, stream.charset());
     }
 
     private Class<?> find(Object name) throws Failure {
@@ -389,7 +434,13 @@ public final class Main {
                     prepared = true;
                     JavaFX.prepare(loader.classes.values());
                 }
-                result = job.run();
+                Recorder recorder = loader.recorder;
+                if (recorder != null) recorder.begin();
+                try {
+                    result = job.run();
+                } finally {
+                    if (recorder != null) recorder.finish();
+                }
             } catch (Throwable t) {
                 thrown = t;
             }

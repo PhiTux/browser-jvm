@@ -97,10 +97,9 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   „jvm crashed: out of memory“ ab (vom Projektinhaber gemeldet). iPads sind erwünscht, aber
   kein Muss. Noch ungeprüfte Ansätze: JVM und Worker beim Verlassen der Seite beenden
   (`pagehide`), `INITIAL_MEMORY` und `MAXIMUM_MEMORY` senken, kleinerer Thread-Pool.
-- **Time-Travel-Debugger:** Den Ablauf eines Programms aufzeichnen und vor- und zurückgehen,
-  mit aktueller Zeile, Variablen und Feldern. Erster Ansatz zum Prüfen: nur die Klassen des
-  Projekts beim Laden (`ProjectLoader`) mit Aufzeichnung versehen, statt HotSpot zu ändern.
-  Das vertrüge sich voraussichtlich mit dem JIT. Offen sind Obergrenze und Tempo.
+- **Time-Travel-Debugger:** Der Prototyp steht, siehe „Stand“. Danach die Schnittstelle
+  festlegen, dann die Oberfläche in `PhiTux/brownie-ide`. Offen ist, ob auch der Code von
+  Fenstern (Klicks, JavaFX) aufgezeichnet werden soll.
 
 ## Anforderungen der IDE (gehören nicht in dieses Repo)
 
@@ -234,3 +233,14 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     ganze JVM, weil ein Worker nur 500 KB Stack hat. Jetzt kommt ein `StackOverflowError`.
     Grenze: je nach Methode rund 600 bis 1.700 Aufrufe tief, in BlueJ sind es viel mehr.
   - Firefox und Safari/iPad nicht geprüft.
+- [ ] Time-Travel-Debugger, Prototyp: `record`, `recording` und `recordedStep` in
+  `web/session.js`, JVM-Seite in `Instrumenter.java` und `Recorder.java`, beschrieben in
+  `docs/session.md`. Zum Ausprobieren: „Aufzeichnen“ auf `/playground/session.html`.
+  - Vorbild ist python.it-for-kids.org, auch bei der Grenze von 10.000 Schritten. Danach läuft
+    das Programm ohne Aufzeichnung weiter. Ausgeschaltet bleiben die Klassen unverändert.
+  - Chromium im Cloud-Container, ohne → mit Aufzeichnung: Bubblesort mit 20 Zahlen (1.228 Schritte)
+    2 → 11 ms, mit 1.000 Zahlen (Ende nach 10.000 Schritten) 6 → 230 ms, Suchbaum mit 200
+    Knoten 3 → 680 ms. Einen Schritt abzurufen dauert 1 bis 7 ms.
+  - Speicher auf dem Java-Heap: höchstens 1,4 MB in diesen Beispielen (mit nativem Java gemessen).
+  - Grenze: Nur der Thread des Aufrufs wird aufgezeichnet, also weder Klicks noch JavaFX.
+  - Vom Projektinhaber noch nicht geprüft. Firefox und Safari/iPad nicht geprüft.

@@ -13,6 +13,12 @@
   textarea, #output { box-sizing: border-box; width: 100%; font: 13px/1.45 ui-monospace, monospace; }
   textarea { height: 24rem; }
   #output { height: 14rem; overflow: auto; border: 1px solid #8888; padding: .5rem; margin: 0; white-space: pre-wrap; }
+  #step { width: 100%; }
+  #lines { max-height: 20rem; overflow: auto; border: 1px solid #8888; margin: .4rem 0; font: 13px/1.45 ui-monospace, monospace; }
+  #lines div { padding: 0 .5rem; }
+  #lines .now { background: #fc06; }
+  #lines .caller { background: #8883; }
+  .changed { background: #fc06; }
   .error { color: #d33; }
   .bar, .item { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0; }
   .item { border: 1px solid #8888; border-radius: .4rem; padding: .4rem; }
@@ -26,15 +32,31 @@
 <main>
   <section>
     <h2>Quelltext</h2>
-    <label>Beispiel: <select id="example"><option>Konto<option value="Fenster">Fenster (Swing)<option value="JavaFX">Fenster (JavaFX)</select></label>
+    <label>Beispiel: <select id="example"><option>Konto<option value="Sortieren">Sortieren (Zeitreise)<option value="Fenster">Fenster (Swing)<option value="JavaFX">Fenster (JavaFX)</select></label>
     <textarea id="source" spellcheck="false" aria-label="Quelltext"></textarea>
     <div class="bar">
       <button id="compile" disabled>Übersetzen</button>
       <button id="stop" disabled>Stopp</button>
       <button id="reset" disabled>Zurücksetzen</button>
+      <label><input type="checkbox" id="record" disabled> Aufzeichnen (Objekte gehen verloren)</label>
     </div>
     <h2>Klassen</h2>
     <div id="classes"></div>
+  </section>
+  <section id="travel" hidden>
+    <h2>Zeitreise</h2>
+    <div class="bar">
+      <button id="first" aria-label="Zum Anfang">⏮</button>
+      <button id="back">◀ Zurück</button>
+      <button id="next">Weiter ▶</button>
+      <button id="last" aria-label="Zum Ende">⏭</button>
+      <button id="over" title="Ohne in aufgerufene Methoden hineinzugehen">Zeile fertig</button>
+      <button id="out" title="Bis diese Methode zu Ende ist">Methode fertig</button>
+    </div>
+    <input id="step" type="range" min="0" value="0" aria-label="Schritt">
+    <div id="where" role="status"></div>
+    <pre id="lines"></pre>
+    <div id="state"></div>
   </section>
   <section>
     <h2>Objekte</h2>

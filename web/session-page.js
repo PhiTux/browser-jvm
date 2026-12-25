@@ -171,7 +171,49 @@ public class Baelle extends Application {
 }
 `;
 
-const EXAMPLES = { Konto: KONTO, Fenster: FENSTER, JavaFX: JAVAFX };
+const SORTIEREN = `import java.util.ArrayList;
+import java.util.List;
+
+public class Sortieren {
+    static int vertauscht = 0;
+
+    static void tausche(int[] a, int i, int j) {
+        int merker = a[i];
+        a[i] = a[j];
+        a[j] = merker;
+        vertauscht++;
+    }
+
+    static void bubblesort(int[] a) {
+        for (int ende = a.length - 1; ende > 0; ende--) {
+            for (int i = 0; i < ende; i++) {
+                if (a[i] > a[i + 1]) {
+                    tausche(a, i, i + 1);
+                }
+            }
+        }
+    }
+
+    static int fakultaet(int n) {
+        if (n <= 1) {
+            return 1;
+        }
+        return n * fakultaet(n - 1);
+    }
+
+    public static void main(String[] args) {
+        int[] zahlen = {5, 2, 8, 1};
+        bubblesort(zahlen);
+        System.out.println("Vertauscht: " + vertauscht);
+        List<String> namen = new ArrayList<>();
+        namen.add("Ada");
+        namen.add("Alan");
+        System.out.println(namen + " " + fakultaet(4));
+    }
+}
+`;
+
+const EXAMPLES = { Konto: KONTO, Sortieren: SORTIEREN, Fenster: FENSTER, JavaFX: JAVAFX };
 
 const $ = (id) => document.getElementById(id);
 const decoders = { 1: new TextDecoder(), 2: new TextDecoder() };
@@ -240,8 +282,93 @@ function button(member, run) {
 const isStatic = (m) => m.modifiers.includes("static");
 const isPrivate = (m) => m.modifiers.includes("private");
 
+// ---- time travel ----
+
+let recording = null, compiled = "", drawn = 0;
+
+// Runs a call, then shows what was recorded, also if it failed.
+async function recorded(run) {
+  try {
+    return await run();
+  } finally {
+    if ($("record").checked) await openRecording().catch((e) => print(e.message + "\n", true));
+  }
+}
+
+async function openRecording() {
+  recording = await session.recording();
+  $("travel").hidden = !recording.steps;
+  if (!recording.steps) return;
+  $("lines").replaceChildren(...compiled.split("\n").map((l, i) => element("div", String(i + 1).padStart(3) + "  " + l)));
+  $("step").max = recording.steps - 1;
+  await goTo(0);
+}
+
+async function goTo(step) {
+  step = Math.max(0, Math.min(recording.steps - 1, step));
+  $("step").value = step;
+  const turn = ++drawn;
+  const state = await session.recordedStep(step);
+  if (turn !== drawn) return; // the slider went on
+  const ends = { steps: "danach nicht mehr aufgezeichnet: zu viele Schritte", time: "danach nicht mehr aufgezeichnet: zu viel Rechenzeit",
+    values: "danach nicht mehr aufgezeichnet: zu viele Werte" };
+  $("where").textContent = `Schritt ${step + 1} von ${recording.steps}, Zeile ${state.frames[0].line}, Ausgabe bis hier: `
+    + `${state.output[0]} Zeichen` + (ends[recording.end] ? ` (${ends[recording.end]})` : "");
+  const lines = [...$("lines").children];
+  lines.forEach((l) => { l.className = ""; });
+  state.frames.forEach((f, i) => { if (lines[f.line - 1]) lines[f.line - 1].className ||= i ? "caller" : "now"; });
+  const now = lines[state.frames[0].line - 1];
+  if (now) $("lines").scrollTop = now.offsetTop - $("lines").offsetTop - $("lines").clientHeight / 2;
+  const text = (v, depth = 0) => {
+    if (!("id" in v)) return JSON.stringify(v.value);
+    const o = state.objects[v.id], name = o.type.replace(/[\w$]+\./g, "");
+    if ("text" in o) return o.text;
+    if (depth > 1) return name + " #" + v.id;
+    const more = (n) => o.length > n ? ", …" : "";
+    if (o.fields) return `${name} #${v.id} {${o.fields.map((f) => f.name + ": " + text(f, depth + 1)).join(", ")}}`;
+    if (o.kind === "map") {
+      return `{${o.elements.slice(0, 60).map((e, i, all) => i % 2 ? "" : text(e, depth + 1) + ": " + text(all[i + 1], depth + 1)).filter(Boolean).join(", ")}${more(30)}}`;
+    }
+    return o.elements ? `[${o.elements.slice(0, 30).map((e) => text(e, depth + 1)).join(", ")}${more(30)}]` : name;
+  };
+  const table = (title, variables) => {
+    const t = element("table", "");
+    for (const v of variables) {
+      const row = t.insertRow();
+      const o = state.objects[v.id];
+      if (v.changed || o && (o.changed && o.changed.length || o.fields && o.fields.some((f) => f.changed))) row.className = "changed";
+      for (const c of [v.type.replace(/[\w$]+\./g, ""), v.name, text(v)]) row.insertCell().textContent = c;
+    }
+    return [element("b", title), t];
+  };
+  $("state").replaceChildren(...state.frames.flatMap((f) => table(`${f.class}.${f.method}, Zeile ${f.line}`, f.variables)),
+    ...state.statics.flatMap((c) => table(`Statische Felder von ${c.type}`, c.fields)));
+}
+
+// The next step that is not deeper than this one, or with up, that is higher.
+function after(up) {
+  const at = Number($("step").value), depth = recording.depth[at] - up;
+  for (let i = at + 1; i < recording.steps; i++) if (recording.depth[i] <= depth) return i;
+  return recording.steps - 1;
+}
+
+const travel = (id, to) => { $(id).onclick = () => attempt("Schritt", () => goTo(to())); };
+travel("first", () => 0);
+travel("back", () => Number($("step").value) - 1);
+travel("next", () => Number($("step").value) + 1);
+travel("last", () => recording.steps - 1);
+travel("over", () => after(0));
+travel("out", () => after(1));
+$("step").oninput = () => goTo(Number($("step").value)).catch(() => {});
+
+$("record").onchange = () => attempt("Aufzeichnen", async () => {
+  await session.record($("record").checked);
+  $("travel").hidden = true;
+  forgetObjects();
+});
+
 async function call(target, signature, args) {
-  const result = await session.invoke(target, signature, args);
+  const result = await recorded(() => session.invoke(target, signature, args));
   if (result.type !== "void") print(`→ ${show(result)}\n`);
   if (result.id) add(result);
 }
@@ -296,7 +423,7 @@ async function drawClasses() {
     row.append(element("b", name));
     if (!c.modifiers.includes("abstract")) {
       for (const k of c.constructors) {
-        const b = button(k, async (signature, args) => add(await session.construct(name, args, { signature })));
+        const b = button(k, async (signature, args) => add(await recorded(() => session.construct(name, args, { signature }))));
         b.prepend("new ");
         row.append(b);
       }
@@ -323,6 +450,8 @@ $("compile").onclick = () => attempt("Übersetzen", async () => {
   const { success, diagnostics } = await session.compile({ [name + ".java"]: text });
   for (const d of diagnostics) print(`${d.file || ""}:${d.line || ""}: ${d.kind}: ${d.message}\n`, d.kind === "error");
   if (!success) return;
+  compiled = text;
+  $("travel").hidden = true;
   forgetObjects();
   await drawClasses();
 });
@@ -373,7 +502,7 @@ async function isolate() {
       onRestart: forgetObjects,
     });
     status(`Bereit. Laden ${Math.round(loaded - start)} ms, JVM-Start ${Math.round(performance.now() - loaded)} ms`);
-    for (const id of ["compile", "stop", "reset"]) $(id).disabled = false;
+    for (const id of ["compile", "stop", "reset", "record"]) $(id).disabled = false;
   } catch (e) {
     status("Fehler: " + e.message);
   }

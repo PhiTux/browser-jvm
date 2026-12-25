@@ -44,6 +44,8 @@ All return promises.
 | `release(object)` | Forgets an object, so that it can be collected. |
 | `reset()` | Drops all objects and static state, keeps the classes. |
 | `stop()` | Ends what is running. Gives `{ restarted }`. |
+| `record(on)` | Records each call from now on, or no longer. See [Recording](#recording). |
+| `recording()`, `recordedStep(step)` | What was recorded. |
 | `input(data)`, `endInput()` | Standard input. `endInput` applies to the call that is running. |
 | `writeFile`, `readFile`, `deleteFile`, `readFiles` | The project's directory, where its code runs. See [Class files](#class-files). |
 | `setLibraries({ name: bytes })` | Replaces the jars on the class path, and with them the JVM. |
@@ -72,6 +74,33 @@ A diagnostic has `kind` (`error`, `warning`, `note`), `file`, `line`, `column`, 
 `parameters` gives `{ start, active, signatures }`, or `null` outside of a call: `signatures` are items, `active` is the index of the argument at `offset`.
 
 Both work while the project runs. The first one after a start takes one to two seconds, later ones about 0.1 s.
+
+## Recording
+
+A prototype for a debugger that goes back and forth in a run that is over, or still going on. Its interface may change.
+
+`record(true)` loads the project's classes again, with calls of a recorder added to them, so objects and static state are gone. It stays on, also over `compile`, until `record(false)`. While it is off, the classes are unchanged and nothing gets slower. Each `construct` and `invoke` then starts a new recording. A step is a line of the project that is about to run.
+
+`recording()` gives `{ steps, end, millis, files, file, line, depth }`. The last three have one number for each step: an index into `files`, the line, and how many methods are active, for stepping over or out of a method. `end` says why it ended:
+
+| `end` | |
+|---|---|
+| `null` | It has not. |
+| `finished` | The call has ended, also with an exception. |
+| `steps`, `time`, `values` | A limit was reached. The program went on without being recorded. |
+
+The limits can be given: `record({ steps: 10000, millis: 5000, values: 2000000, elements: 1000 })`. `millis` counts the time spent recording. `elements` is how many of an array or a collection are recorded.
+
+`recordedStep(step)` gives everything as it was before that line ran:
+
+- `frames`: the active methods, innermost first, with `class`, `method`, `file`, `line` and `variables`.
+- `statics`: the classes that have run so far, with their static `fields`. Constants are left out.
+- `objects`: what these refer to, by ID. `kind` is `object` (with `fields`), `array`, `list` or `map` (with `length` and `elements`, of a map key and value in turn), `text` (with `text`, for enums and the like) or `other`, for objects of the library that are not looked into. The IDs are the recording's own, not those of `inspect`.
+- `output`: how many bytes had been printed to file descriptors 1 and 2.
+
+A variable has `name`, `type`, and `value` as in [Values](#values) or `id`. `changed` marks what the step before has changed: for variables since the last line of the same method, for elements as a list of their places.
+
+Not recorded: threads other than the one the call runs on, so neither what a window does with a click nor a JavaFX application, and libraries. A method that has run its last line can be seen only in the line after it. Recursion ends earlier, because each call needs more stack.
 
 ## Values
 
@@ -111,6 +140,8 @@ A failed operation rejects with a `SessionError`. Its `code` is:
 ## How it works
 
 `session-worker.js` runs the JVM in a worker of its own, so ending that worker ends the JVM whatever it is doing. In the JVM, the module in `session/java` reads requests from standard input and writes replies to a device file. The project's `System.in` is a separate stream, and its output goes to file descriptors 1 and 2 as always.
+
+For a recording, `Instrumenter` changes the classes as they are loaded, with the JDK's `java.lang.classfile`. `Recorder` follows all objects that the variables refer to before each line, compares them with what it saw last, and keeps only the changes.
 
 To try changes to `session/java` without a wasm build, run the tests on a native JDK 27:
 

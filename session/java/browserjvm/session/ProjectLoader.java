@@ -17,10 +17,23 @@ import java.util.Map;
 final class ProjectLoader extends URLClassLoader {
     /** Binary name to class file. */
     final Map<String, byte[]> classes;
+    /** Null, or what the classes report their lines to. */
+    final Recorder recorder;
 
-    ProjectLoader(Map<String, byte[]> classes, List<File> path) {
+    ProjectLoader(Map<String, byte[]> classes, List<File> path, Recorder.Limits limits) {
         super(urls(path), ClassLoader.getPlatformClassLoader());
         this.classes = classes;
+        recorder = limits == null ? null : new Recorder(limits, this);
+        if (recorder != null) {
+            // The one class of this program that the project gets to see.
+            Recorder.class.getModule().addExports(Recorder.class.getPackageName(), getUnnamedModule());
+        }
+    }
+
+    @Override
+    protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+        if (recorder != null && name.equals(Recorder.class.getName())) return Recorder.class;
+        return super.loadClass(name, resolve);
     }
 
     private static URL[] urls(List<File> path) {
@@ -36,7 +49,15 @@ final class ProjectLoader extends URLClassLoader {
     @Override
     protected Class<?> findClass(String name) throws ClassNotFoundException {
         byte[] bytes = classes.get(name);
-        return bytes == null ? super.findClass(name) : defineClass(name, bytes, 0, bytes.length);
+        if (bytes == null) return super.findClass(name);
+        if (recorder != null) {
+            try {
+                bytes = Instrumenter.instrument(bytes, recorder, this);
+            } catch (RuntimeException e) {
+                // A method that would get too large, say. This class runs without being recorded.
+            }
+        }
+        return defineClass(name, bytes, 0, bytes.length);
     }
 
     @Override

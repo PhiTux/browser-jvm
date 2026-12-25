@@ -335,6 +335,92 @@ async function main() {
       restarts.length = 0;
       await assert.rejects(s.complete({}, "Fehlt.java", 0), code("bad-argument"));
     },
+    async "a run is recorded"() {
+      const lines = `import java.util.*;
+class Lauf {
+    static int summe;
+    int[] werte = {3, 1};
+    Lauf naechster;
+    Lauf() {
+        super();
+        naechster = this;
+    }
+    static int doppelt(int n) {
+        return n * 2;
+    }
+    void tausche() {
+        int merker = werte[0];
+        werte[0] = werte[1];
+        werte[1] = merker;
+    }
+    static int start() {
+        Lauf lauf = new Lauf();
+        lauf.tausche();
+        summe = Math.max(doppelt(1), doppelt(2));
+        System.out.println("ä");
+        List<Object> liste = new ArrayList<>(List.of("x"));
+        liste.add(lauf);
+        return summe;
+    }
+    static void endlos() {
+        while (true)
+            summe++;
+    }
+    static void fragen() {
+        String name = new Scanner(System.in).nextLine();
+        summe = 1 / (name.length() - 3);
+    }
+}`;
+      assert.ok((await s.compile({ "Lauf.java": lines })).success);
+      await assert.rejects(s.recording(), code("bad-argument"));
+      await s.record({ steps: 50 });
+      assert.equal((await s.invoke("Lauf", "start")).value, 4);
+      const run = await s.recording();
+      assert.equal(run.end, "finished");
+      assert.deepEqual(run.files, ["Lauf.java"]);
+      const at = (line, from = 0) => run.line.indexOf(line, from);
+      assert.deepEqual(run.line.slice(at(19)), [19, 7, 4, 8, 9, 20, 14, 15, 16, 17, 21, 11, 11, 22, 23, 24, 25]);
+      assert.deepEqual(run.depth.slice(at(19)), [1, 2, 2, 2, 2, 1, 2, 2, 2, 2, 1, 2, 2, 1, 1, 1, 1]);
+
+      const inside = await s.recordedStep(at(16));
+      assert.deepEqual(inside.frames.map((f) => [f.method, f.line]), [["tausche", 16], ["start", 20]]);
+      const [self, merker] = inside.frames[0].variables;
+      assert.deepEqual([self.name, merker.name, merker.value, merker.changed], ["this", "merker", 3, false]);
+      const lauf = inside.objects[self.id];
+      assert.equal(lauf.type, "Lauf");
+      const werte = inside.objects[lauf.fields[0].id];
+      assert.deepEqual([werte.elements.map((e) => e.value), werte.changed], [[1, 1], [0]]);
+      assert.equal(lauf.fields[1].id, self.id); // it refers to itself
+      assert.deepEqual((await s.recordedStep(at(15))).objects[lauf.fields[0].id].elements.map((e) => e.value), [3, 1]);
+
+      const last = await s.recordedStep(run.steps - 1);
+      assert.deepEqual(last.output, [3, 0]);
+      assert.equal(last.statics[0].fields[0].value, 4);
+      const liste = last.frames[0].variables.find((v) => v.name === "liste");
+      assert.deepEqual(last.objects[liste.id].elements, [{ value: "x" }, { id: self.id }]);
+      await assert.rejects(s.recordedStep(run.steps), code("bad-argument"));
+
+      // It goes on without being recorded.
+      const endless = assert.rejects(s.invoke("Lauf", "endlos"), code("stopped"));
+      let some;
+      do some = await s.recording(); while (some.end !== "steps");
+      assert.equal(some.steps, 50);
+      const { restarted } = await s.stop();
+      await endless;
+      restarts.length = 0;
+
+      // Also in the next JVM, and while it waits.
+      const asking = assert.rejects(s.invoke("Lauf", "fragen"), code("exception"));
+      do some = await s.recording(); while (!some.line.includes(32));
+      assert.equal(some.end, null);
+      await s.input("Ada\n");
+      await asking;
+      assert.ok((await s.recording()).line.includes(33), restarted);
+
+      await s.record(false);
+      await s.invoke("Lauf", "start");
+      await assert.rejects(s.recording(), code("bad-argument"));
+    },
     async "close"() {
       s.close();
       await assert.rejects(s.listClasses(), code("closed"));

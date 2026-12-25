@@ -156,6 +156,7 @@
       this._onRestart = onRestart || (() => {});
       this._classFiles = {}; // name: base64, to load into the next JVM
       this._stored = new Map(); // path: base64, the class files in the project's directory
+      this._limits = null; // of recordings; null: there are none
       this._nextId = 1;
       this._jvm = null;
       this._closed = false;
@@ -184,6 +185,28 @@
       const loaded = new Map(entries(encoded).map(([name, data]) => [classPath(name), data]));
       await this._store(new Map([...this._stored].filter(([path, data]) => loaded.get(path) === data)));
       if (threads) await this._replace("threads", "threads of the old classes were still running");
+    }
+
+    // Records every call from now on, line by line. Off with false. Loads the
+    // classes again, so objects and static state are gone. See docs/session.md.
+    async record(on = true) {
+      const { steps = 10000, millis = 5000, values = 2000000, elements = 1000 } = on || {};
+      const limits = on ? { steps, millis, values, elements } : null;
+      const { threads } = await this._request("record", { limits });
+      this._limits = limits;
+      if (threads) await this._replace("threads", "threads were still running");
+    }
+
+    // The last call's recording, or the running one's so far: { steps, end,
+    // files, file, line, depth }.
+    recording() {
+      return this._request("recording");
+    }
+
+    // Everything as it was before a step ran: { frames, statics, objects,
+    // output }.
+    recordedStep(step) {
+      return this._request("step", { step });
     }
 
     listClasses() {
@@ -365,7 +388,8 @@
       this._ready = new Promise((resolve, reject) => {
         jvm.started = resolve;
         jvm.failed = reject;
-      }).then(() => Object.keys(this._classFiles).length ? this._send(jvm, "load", { classFiles: this._classFiles }) : null);
+      }).then(() => this._limits && this._send(jvm, "record", { limits: this._limits }))
+        .then(() => Object.keys(this._classFiles).length ? this._send(jvm, "load", { classFiles: this._classFiles }) : null);
       this._ready.catch(() => {});
       Object.assign(jvm, this._runtime.launch({
         jvmOptions: this._jvmOptions,
