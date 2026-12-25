@@ -337,7 +337,7 @@ async function goTo(step) {
       const row = t.insertRow();
       const o = state.objects[v.id];
       if (v.changed || o && (o.changed && o.changed.length || o.fields && o.fields.some((f) => f.changed))) row.className = "changed";
-      for (const c of [v.type.replace(/[\w$]+\./g, ""), v.name, text(v)]) row.insertCell().textContent = c;
+      for (const c of [v.declared.replace(/[\w$]+\./g, ""), v.name, text(v)]) row.insertCell().textContent = c;
     }
     return [element("b", title), t];
   };

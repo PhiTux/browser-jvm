@@ -483,7 +483,10 @@ public final class Main {
      * many did not: only ending the JVM stops those.
      */
     private int quiet() {
-        if (busy) stopping = true;
+        if (busy) {
+            stopping = true;
+            if (loader.recorder != null) loader.recorder.interrupt();
+        }
         Thread javafx = Windows.close(GRACE_MS);
         int left;
         long end = System.nanoTime() + (javafx != null ? JAVAFX_MS : GRACE_MS) * 1_000_000;

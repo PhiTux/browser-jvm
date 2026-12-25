@@ -242,5 +242,7 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
     2 → 11 ms, mit 1.000 Zahlen (Ende nach 10.000 Schritten) 6 → 230 ms, Suchbaum mit 200
     Knoten 3 → 680 ms. Einen Schritt abzurufen dauert 1 bis 7 ms.
   - Speicher auf dem Java-Heap: höchstens 1,4 MB in diesen Beispielen (mit nativem Java gemessen).
+  - `stop` beendet aufgezeichneten Code an der nächsten Zeile. Eine Endlosschleife kostet so weder
+    die JVM noch die Aufzeichnung.
   - Grenze: Nur der Thread des Aufrufs wird aufgezeichnet, also weder Klicks noch JavaFX.
   - Vom Projektinhaber noch nicht geprüft. Firefox und Safari/iPad nicht geprüft.

@@ -89,6 +89,8 @@ A prototype for a debugger that goes back and forth in a run that is over, or st
 | `finished` | The call has ended, also with an exception. |
 | `steps`, `time`, `values` | A limit was reached. The program went on without being recorded. |
 
+`stop` ends a call at its next line, so that the recording stays, also of an endless loop. Only if the code goes on after that is the JVM replaced.
+
 The limits can be given: `record({ steps: 10000, millis: 5000, values: 2000000, elements: 1000 })`. `millis` counts the time spent recording. `elements` is how many of an array or a collection are recorded.
 
 `recordedStep(step)` gives everything as it was before that line ran:
@@ -98,7 +100,7 @@ The limits can be given: `record({ steps: 10000, millis: 5000, values: 2000000, 
 - `objects`: what these refer to, by ID. `kind` is `object` (with `fields`), `array`, `list` or `map` (with `length` and `elements`, of a map key and value in turn), `text` (with `text`, for enums and the like) or `other`, for objects of the library that are not looked into. The IDs are the recording's own, not those of `inspect`.
 - `output`: how many bytes had been printed to file descriptors 1 and 2.
 
-A variable has `name`, `type`, and `value` as in [Values](#values) or `id`. `changed` marks what the step before has changed: for variables since the last line of the same method, for elements as a list of their places.
+A variable has `name`, its `declared` type, and either `type` and `value` as in [Values](#values), with the box as the type of a primitive value, or `id`. Elements have the last part only. `changed` marks what the step before has changed: for variables since the last line of the same method, for elements as a list of their places.
 
 Not recorded: threads other than the one the call runs on, so neither what a window does with a click nor a JavaFX application, and libraries. A method that has run its last line can be seen only in the line after it. Recursion ends earlier, because each call needs more stack.
 

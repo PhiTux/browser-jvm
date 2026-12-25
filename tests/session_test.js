@@ -366,6 +366,9 @@ class Lauf {
         while (true)
             summe++;
     }
+    static void stur() {
+        for (;;) try { while (true) summe++; } catch (Throwable t) { }
+    }
     static void fragen() {
         String name = new Scanner(System.in).nextLine();
         summe = 1 / (name.length() - 3);
@@ -385,7 +388,7 @@ class Lauf {
       const inside = await s.recordedStep(at(16));
       assert.deepEqual(inside.frames.map((f) => [f.method, f.line]), [["tausche", 16], ["start", 20]]);
       const [self, merker] = inside.frames[0].variables;
-      assert.deepEqual([self.name, merker.name, merker.value, merker.changed], ["this", "merker", 3, false]);
+      assert.deepEqual([self.name, merker], ["this", { name: "merker", declared: "int", type: "java.lang.Integer", value: 3, changed: false }]);
       const lauf = inside.objects[self.id];
       assert.equal(lauf.type, "Lauf");
       const werte = inside.objects[lauf.fields[0].id];
@@ -397,7 +400,7 @@ class Lauf {
       assert.deepEqual(last.output, [3, 0]);
       assert.equal(last.statics[0].fields[0].value, 4);
       const liste = last.frames[0].variables.find((v) => v.name === "liste");
-      assert.deepEqual(last.objects[liste.id].elements, [{ value: "x" }, { id: self.id }]);
+      assert.deepEqual(last.objects[liste.id].elements, [{ type: "java.lang.String", value: "x" }, { id: self.id }]);
       await assert.rejects(s.recordedStep(run.steps), code("bad-argument"));
 
       // It goes on without being recorded.
@@ -405,17 +408,24 @@ class Lauf {
       let some;
       do some = await s.recording(); while (some.end !== "steps");
       assert.equal(some.steps, 50);
-      const { restarted } = await s.stop();
+      // It can still be looked at after that has been stopped.
+      assert.deepEqual(await s.stop(), { restarted: false });
       await endless;
+      assert.deepEqual([(await s.recording()).steps, (await s.recordedStep(49)).frames[0].method], [50, "endlos"]);
+
+      const stubborn = assert.rejects(s.invoke("Lauf", "stur"), code("stopped"));
+      do some = await s.recording(); while (some.end !== "steps");
+      assert.deepEqual(await s.stop(), { restarted: true });
+      await stubborn;
       restarts.length = 0;
 
       // Also in the next JVM, and while it waits.
       const asking = assert.rejects(s.invoke("Lauf", "fragen"), code("exception"));
-      do some = await s.recording(); while (!some.line.includes(32));
+      do some = await s.recording(); while (!some.line.includes(35));
       assert.equal(some.end, null);
       await s.input("Ada\n");
       await asking;
-      assert.ok((await s.recording()).line.includes(33), restarted);
+      assert.ok((await s.recording()).line.includes(36));
 
       await s.record(false);
       await s.invoke("Lauf", "start");

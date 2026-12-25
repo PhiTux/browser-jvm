@@ -28,6 +28,17 @@ public final class Recorder {
     /** Whether a run is being recorded. The classes look before each line. */
     public static boolean on;
     private static Recorder current;
+    /** Whether the thread that runs the call is to end at its next line. */
+    private static boolean ending;
+
+    /** Ends the project's code. Nothing is wrong with it. */
+    private static final class Stop extends Error {
+        private static final long serialVersionUID = 1;
+
+        Stop() {
+            super("stopped", null, false, false);
+        }
+    }
 
     record Limits(int steps, long millis, int values, int elements) {}
 
@@ -135,13 +146,24 @@ public final class Recorder {
         nanos = 0;
         end = null;
         thread = Thread.currentThread();
+        ending = false;
         current = this;
         on = true;
     }
 
     /** It has done so. */
     synchronized void finish() {
-        if (on && current == this) stop("finished");
+        if (end == null) stop("finished");
+        ending = on = false;
+        thread = null;
+    }
+
+    /**
+     * Ends the call at its next line, also if it is no longer recorded. So an
+     * endless loop does not cost the JVM, and what was recorded stays.
+     */
+    synchronized void interrupt() {
+        if (thread != null) ending = on = true;
     }
 
     private void stop(String why) {
@@ -168,17 +190,18 @@ public final class Recorder {
 
     /** A method begins. Gives what it has to pass to line. */
     public static int enter(int method) {
-        return on ? current.entered(method) : 0;
+        return on && !ending ? current.entered(method) : 0;
     }
 
     /** A line is about to run. */
     public static void line(int site, int depth, Object[] values) {
+        if (ending && Thread.currentThread() == current.thread && !current.inside) throw new Stop();
         if (on && depth > 0) current.reached(site, depth, values);
     }
 
     /** A method returns. After an exception, the next line that runs tells. */
     public static void leave(int depth) {
-        if (on && depth > 0) current.left(depth);
+        if (on && !ending && depth > 0) current.left(depth);
     }
 
     private void left(int at) {
@@ -195,7 +218,7 @@ public final class Recorder {
     }
 
     private synchronized void reached(int site, int at, Object[] values) {
-        if (!on || Thread.currentThread() != thread || inside) return;
+        if (!on || ending || Thread.currentThread() != thread || inside) return;
         inside = true;
         long start = System.nanoTime();
         try {
@@ -535,14 +558,15 @@ public final class Recorder {
     private static Map<String, Object> variable(String name, String type, Object value, ArrayDeque<Obj> todo) {
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("name", name);
-        out.put("type", type);
+        out.put("declared", type);
         out.putAll(value(value, todo));
         return out;
     }
 
-    /** { value }, as Values.toHost has it, or { id } for one of the step's objects. */
+    /** { type, value }, as Values.toHost has it, or { id } for one of the step's objects. */
     private static Map<String, Object> value(Object value, ArrayDeque<Obj> todo) {
         Map<String, Object> out = new LinkedHashMap<>();
+        if (value != null && !(value instanceof Obj)) out.put("type", value.getClass().getName());
         switch (value) {
             case Obj o -> {
                 todo.add(o);
