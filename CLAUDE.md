@@ -98,8 +98,8 @@ Bei übernommenem Code Herkunft und Copyright-Hinweise erhalten.
   kein Muss. Noch ungeprüfte Ansätze: JVM und Worker beim Verlassen der Seite beenden
   (`pagehide`), `INITIAL_MEMORY` und `MAXIMUM_MEMORY` senken, kleinerer Thread-Pool.
 - **Time-Travel-Debugger:** Der Prototyp steht, siehe „Stand“. Danach die Schnittstelle
-  festlegen, dann die Oberfläche in `PhiTux/brownie-ide`. Offen ist, ob auch der Code von
-  Fenstern (Klicks, JavaFX) aufgezeichnet werden soll.
+  festlegen, dann die Oberfläche in `PhiTux/brownie-ide`. Der Code von Fenstern (Klicks,
+  JavaFX) wird nicht aufgezeichnet (vom Projektinhaber entschieden).
 
 ## Anforderungen der IDE (gehören nicht in dieses Repo)
 
